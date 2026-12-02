@@ -381,6 +381,8 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
       pigeon({ op, data }) {
         if (op === 'invite') {
           assert.equal(data.note, '设计组')
+          assert.equal(data.auto, true)
+          assert.equal(data.target, null)
           grants.push({ ...data, id: 'test-invite', used: 0, invite_tag: 'first' })
           return { id: 'test-invite', code: 'b'.repeat(32), invite_tag: 'first' }
         }
@@ -429,6 +431,9 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
     await view.select({ label: '分享网口' }, v6)
     await view.select({ label: '分享协议' }, 'http')
     await view.press({ text: '创建邀请' })
+    const route = view.find({ label: '此来源的接待方式' })
+    assert.equal(route.props.value, 'inherit')
+    assert.ok(route.props.options.some((o) => o.label === '跟随信箱（人工认领）'))
     assert.ok(view.find({ text: '生成邀请链接' }).disabled)
     await view.press({ text: '在此地址开放收件' })
     assert.ok(!view.find({ text: '生成邀请链接' }).disabled)
@@ -465,6 +470,71 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
     assert.equal(view.find({ label: '一次性邀请链接' }).props.code, reissued)
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('set a dedicated destination in friend permissions and switch back to the named mailbox default', async () => {
+  const grant = { id: 'jules', note: 'Jules', trusted: 1, auto: 1, quota: 10, used: 0 }
+  const box = { name: 'inbox', target: JSON.stringify({ kind: 'bot', id: 'atlas' }) }
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'targets')
+          return {
+            agents: [{ value: 'codex', label: 'Codex' }],
+            workspaces: [{ value: 'docs', label: 'Docs' }],
+            bots: [{ value: 'atlas', label: 'Atlas' }],
+            sessions: [],
+          }
+        if (op === 'botChats') return []
+        if (op === 'access') {
+          assert.equal(data.id, grant.id)
+          grant.auto = Number(data.auto)
+          grant.route_target = data.target && JSON.stringify(data.target)
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [box],
+          grants: [grant],
+          messages: [],
+          friends: [{ id: grant.id, name: 'Jules' }],
+          topics: [],
+          chat: [],
+          service: { online: false },
+          interfaces: [],
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: 'Jules' })
+    await view.press({ text: 'Friend permissions' })
+    const picker = { label: 'Handling for this sender' }
+    assert.equal(view.find(picker).props.value, 'inherit')
+    assert.ok(
+      view.find(picker).props.options.some((o) => o.label === 'Follow mailbox (Orca Bot · Atlas)'),
+    )
+    await view.select(picker, 'new')
+    await view.select({ label: 'Agent' }, 'codex')
+    await view.select({ label: 'Workspace' }, 'docs')
+    await view.press({ text: 'Save source permissions' })
+    assert.deepEqual(JSON.parse(grant.route_target), {
+      kind: 'new',
+      agent: 'codex',
+      workspace: 'docs',
+    })
+    await view.press({ text: 'Friend permissions' })
+    assert.equal(view.find(picker).props.value, 'new')
+    assert.equal(view.find({ label: 'Workspace' }).props.value, 'docs')
+    await view.select(picker, 'inherit')
+    await view.press({ text: 'Save source permissions' })
+    assert.equal(grant.auto, 1)
+    assert.equal(grant.route_target, null)
+    assert.deepEqual(view.errors, [])
   } finally {
     await view.unmount()
   }
@@ -511,6 +581,7 @@ test('manage a source from the list, including search and cancelling a deletion'
     await view.press({ label: '信箱设置' })
     await view.press({ type: 'ListItem', text: /邀请与访问来源\s*已收起/ })
     await view.press({ text: '新增来源' })
+    assert.ok(view.find({ label: '此来源的接待方式' }).disabled)
     await view.type({ label: 'IP 地址' }, '10.0.0.12')
     await view.type({ label: '私人备注' }, '测试来源')
     await view.press({ text: '添加 IP 来源' })

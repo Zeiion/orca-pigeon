@@ -30,7 +30,7 @@ def check_initial_schema(home):
     with sqlite3.connect(os.path.join(home, "inbox.sqlite3")) as database:
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert tables == {"boxes", "grants", "messages", "runtime", "friends", "friend_chat",
+        assert tables == {"boxes", "grants", "source_routes", "messages", "runtime", "friends", "friend_chat",
                           "request_turns", "friend_topics", "friend_chat_details", "unread_messages"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
@@ -172,6 +172,56 @@ def check_reissue(owner, http, host):
     rejected(source)
     owner("access", **source, expires=1)
     rejected(source)
+
+
+def check_sender_routes(owner, http, host):
+    box = "routes"
+    default = {"kind": "bot", "id": "mailbox-bot"}
+    custom = {"kind": "new", "agent": "codex", "workspace": "design", "model": "example"}
+    owner("box", box=box, guests=True)
+
+    def send(token=None):
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        status, receipt = http(f"/v1/inboxes/{box}/requests", {"body": "Review this"}, **headers)
+        assert status == 202
+        return receipt
+
+    def redeem(grant):
+        return http("/v1/exchange", {"code": grant["code"]})[1]["token"]
+
+    def route_of(receipt):
+        message = next(m for m in owner("snapshot", box=box)["messages"] if m["id"] == receipt["id"])
+        return message["status"], json.loads(message["target"]) if message["target"] else None
+
+    invitation = owner("invite", box=box, auto=True, target=custom, quota=-1)
+    source = {"box": box, "id": invitation["id"], "quota": -1}
+    token = redeem(owner("reissue_invite", **source))
+    other = redeem(owner("invite", box=box, auto=True, quota=-1))
+    first = send(token)
+    assert route_of(first) == ("queued", custom)
+    assert route_of(send(other)) == ("pending", None)
+    owner("box", box=box, guests=True, target=default)
+    assert route_of(send(other)) == ("queued", default)
+    assert route_of(send(token)) == ("queued", custom)
+    assert route_of(send()) == ("pending", None)
+    try:
+        owner("access", box=box, id=f"ip:{host}", auto=True, target=custom)
+    except AssertionError as error:
+        assert "自动执行需要先信任此来源" in str(error)
+    else:
+        raise AssertionError("Untrusted guest accepted an automatic route")
+    owner("access", **source, auto=True, target=None)
+    assert route_of(send(token)) == ("queued", default)
+    owner("access", **source, auto=False)
+    assert route_of(send(token)) == ("pending", None)
+    assert route_of(first) == ("queued", custom)
+    owner("access", **source, auto=True, target=custom)
+    owner("access", **source, trusted=False)
+    assert route_of(send(token)) == ("pending", None)
+    row = next(r for r in owner("snapshot", box=box)["grants"] if r["id"] == source["id"])
+    assert not row["trusted"] and not row["auto"] and row["route_target"] is None
 
 
 def exercise(home):
@@ -341,6 +391,7 @@ def exercise(home):
         assert [m["status"] for m in owner("snapshot")["messages"]].count(
             "pending"
         ) == 1
+        check_sender_routes(owner, http, host)
         owner("stop")
         assert daemon.wait(timeout=5) == 0
     finally:

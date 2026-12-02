@@ -55,6 +55,35 @@ function sessionLabel(session) {
   return msg(prefix) + ' · ' + session.label.replace(/^(会话|终端|Session|Terminal) · /, '')
 }
 
+function routeLabel(target, data) {
+  if (!target) return msg('Claim manually')
+  const label = (options, value) => options?.find((o) => o.value === value)?.label || value
+  if (target.kind === 'bot') {
+    return [
+      'Orca Bot',
+      label(data?.bots, target.id),
+      target.chat && label(read(conversations)[target.id], target.chat),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  if (target.kind === 'new') {
+    return [
+      label(data?.agents, target.agent),
+      label(data?.workspaces, target.workspace),
+      target.model,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  const session = data?.sessions.find(
+    (s) => s.value.kind === target.kind && s.value.id === target.id,
+  )
+  return session
+    ? sessionLabel(session)
+    : msg(target.kind === 'chat' ? 'Session' : 'Terminal') + ' · ' + target.id
+}
+
 // Orca limits the number of options per Select. Search the full list before rendering a page.
 export function Choice({ label, value, options, onChange, query = '' }) {
   const needle = query.trim().toLowerCase()
@@ -72,7 +101,13 @@ export function Choice({ label, value, options, onChange, query = '' }) {
   )
 }
 
-export function RoutePicker({ value: t, change, fallback = 'Claim manually' }) {
+export function RoutePicker({
+  value: t,
+  change,
+  fallback = 'Claim manually',
+  mailboxTarget,
+  disabled = false,
+}) {
   const data = read(directory)
   const kind = t?.kind === 'chat' || t?.kind === 'terminal' ? 'session' : t?.kind || 'manual'
   const update = (fields) => change({ ...t, ...fields })
@@ -85,12 +120,24 @@ export function RoutePicker({ value: t, change, fallback = 'Claim manually' }) {
   }
   const searchable = searchableCounts[kind] > 100
   const query = searchable ? read(search) : ''
+  const senderPolicy = mailboxTarget !== undefined
   return (
     <Stack gap="sm">
       <Select
-        label={msg('Route requests to')}
+        label={msg(senderPolicy ? 'Handling for this sender' : 'Route requests to')}
+        disabled={disabled}
         value={kind}
         options={[
+          ...(senderPolicy
+            ? [
+                {
+                  value: 'inherit',
+                  label: msg('Follow mailbox ({route})', {
+                    route: routeLabel(mailboxTarget, data),
+                  }),
+                },
+              ]
+            : []),
           { value: 'manual', label: msg(fallback) },
           { value: 'bot', label: 'Orca Bot' },
           { value: 'new', label: msg('New agent in a workspace') },
@@ -99,10 +146,10 @@ export function RoutePicker({ value: t, change, fallback = 'Claim manually' }) {
         onChange={(k) => {
           set(search, '')
           change(k === 'manual' ? null : { kind: k })
-          if (k !== 'manual') void loadRoutes()
+          if (k !== 'manual' && k !== 'inherit') void loadRoutes()
         }}
       />
-      {kind !== 'manual' && (
+      {kind !== 'manual' && kind !== 'inherit' && (
         <Row justify="between">
           {read(issue) ? (
             <Text tone="danger">{errorText(read(issue))}</Text>

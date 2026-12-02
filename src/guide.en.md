@@ -59,7 +59,7 @@ ID=$(curl -sS '{{origin}}/v1/inboxes/{{box}}/requests' \
 printf '%s\n' "$ID"
 ```
 
-The first submission returns `202`, for example `{"id":"00000000000040008000000000000001","status":"pending"}`. Messages enter `queued` when the owner allows automatic dispatch for this sender and has selected a default target.
+The first submission returns `202`, for example `{"id":"00000000000040008000000000000001","status":"pending"}`. A trusted sender's new request enters `queued` when its own route or the mailbox default selects an Orca destination. Manual handling returns `pending`. Include the bearer token on every invited submission. A request without it uses the source IP's policy.
 
 If the connection drops, rerun the submission with **the same key, identity and body**. A duplicate returns `200`, the original ID and the current state, with no additional quota charge. Save the ID and key. Guests on one IP share its quota. Each new guest request has its own key for reading or continuing that conversation. An invited sender uses its bearer credential even if it shares an IP with a guest or another friend.
 

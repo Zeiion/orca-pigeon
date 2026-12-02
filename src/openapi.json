@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pigeon Inbox API",
-    "version": "0.0.4",
+    "version": "0.0.5",
     "description": "Send requests, read the first answer and continue the conversation under the same request ID. Ordinary clients can exchange an invite for a bearer token. Paired inboxes use a stable friend identity and can group requests into titled topics with separate histories. Each owner sets the incoming quota and routing policy for that friend across all topics. The service fills in servers with the address used to read this document."
   },
   "servers": [{ "url": "/" }],
@@ -169,7 +169,7 @@
           }, "example": { "body": "Could you review the design?" } } }
         },
         "responses": {
-          "202": { "description": "Accepted, initially pending or queued", "content": { "application/json": { "schema": {
+          "202": { "description": "Accepted. The request is queued when the identified sender is trusted and has an automatic destination, either specific to this sender or inherited from the mailbox. Otherwise it is pending for manual handling.", "content": { "application/json": { "schema": {
             "allOf": [{ "$ref": "#/components/schemas/Submission" }, { "properties": { "status": { "enum": ["pending", "queued"] } } }]
           } } } },
           "200": { "description": "Retry with the same key, sender, body and topic. Returns the original request ID and current status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Submission" } } } },

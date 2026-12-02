@@ -122,7 +122,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             out = json!({
                 "unread": tx.query_row("SELECT count(*) FROM unread_messages WHERE box=?", [name], |r| r.get::<_,i64>(0))?,
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
-                "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
+                "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,r.target AS route_target,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box LEFT JOIN source_routes r USING(box,id) WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
                 "messages":messages,
                 "service":rows(&tx,"SELECT key,value FROM runtime",[])?,
                 "friends":rows(&tx,"SELECT f.id,coalesce(nullif(g.note,''),f.name) AS name,g.blocked,g.expires,
@@ -233,26 +233,39 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 .unwrap_or(0);
             ensure!(quota >= -1 && expiry >= 0, "额度或有效期无效");
             let note = v["note"].as_str().unwrap_or("");
-            let auto = v["auto"] == true;
-            if op == "invite" {
-                let code = secret();
-                let digest = hash(&code);
-                let grant = secret();
-                tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![grant,name,note,digest,auto,quota,expiry])?;
-                out = json!({"code":code,"id":grant,"invite_tag":&digest[..16]});
-            } else {
-                let new_id = if op == "add_ip" {
+            let source_id = match op {
+                "invite" => secret(),
+                "add_ip" => {
                     let ip = field(v, "ip")?
                         .trim()
                         .parse::<std::net::IpAddr>()
                         .context("请输入单个有效的 IPv4 或 IPv6 地址")?;
-                    Some(format!("ip:{}", ip.to_canonical()))
-                } else {
-                    None
-                };
-                let id = new_id.as_deref().unwrap_or(id);
-                let trusted = v["trusted"].as_bool().unwrap_or(!id.starts_with("ip:"));
-                ensure!(!auto || trusted, "自动执行需要先信任此来源");
+                    format!("ip:{}", ip.to_canonical())
+                }
+                _ => field(v, "id")?.to_owned(),
+            };
+            let (was_trusted, was_auto) = if op == "access" {
+                tx.query_row(
+                    "SELECT trusted,auto FROM grants WHERE box=? AND id=?",
+                    params![name, source_id],
+                    |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+                )
+                .context("来源不存在")?
+            } else {
+                (op == "invite", false)
+            };
+            let trusted = op == "invite" || v["trusted"].as_bool().unwrap_or(was_trusted);
+            let auto = v["auto"].as_bool().unwrap_or(was_auto && trusted);
+            ensure!(!auto || trusted, "自动执行需要先信任此来源");
+            let custom_target = target(&v["target"])?;
+            ensure!(auto || custom_target.is_none(), "人工认领无需派发目标");
+            if op == "invite" {
+                let code = secret();
+                let digest = hash(&code);
+                tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![source_id,name,note,digest,auto,quota,expiry])?;
+                out = json!({"code":code,"id":source_id,"invite_tag":&digest[..16]});
+            } else {
+                let id = &source_id;
                 let quota = if id.starts_with("ip:") && v["inheritQuota"] == true {
                     -2
                 } else {
@@ -280,6 +293,18 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 } else {
                     ensure!(tx.execute("UPDATE grants SET note=?,auto=?,quota=?,blocked=?,expires=?,trusted=? WHERE box=? AND id=?",params![note,auto,quota,v["blocked"]==true,expiry,trusted,name,id])?==1,"来源不存在");
                 }
+            }
+            if let Some(custom) = custom_target {
+                tx.execute(
+                    "INSERT INTO source_routes(box,id,target) VALUES(?,?,?)
+                    ON CONFLICT(box,id) DO UPDATE SET target=excluded.target",
+                    params![name, source_id, custom],
+                )?;
+            } else if !auto || v.get("target").is_some() {
+                tx.execute(
+                    "DELETE FROM source_routes WHERE box=? AND id=?",
+                    params![name, source_id],
+                )?;
             }
         }
         "delete_source" => {

@@ -168,6 +168,26 @@ def exercise(root):
         assert len(received["chat"]) == 2 and len(received["messages"]) == 1
 
 
+def check_paired_route(root):
+    with running_pair(root) as (alice, bob):
+        alice.call("box", guests=False)
+        bob.call("box", guests=False, target={"kind": "bot", "id": "bob-default"})
+        target = {"kind": "bot", "id": "alice-design"}
+        invite = alice.call("invite", auto=True, target=target)
+        link = f"{alice.origin}/i/alice#invite={invite['code']}"
+        contact = bob.call("acceptFriend", link=link)["id"]
+        bob.call("friend_send", id=contact, body="Design review")
+        alice.call("friend_send", id=invite["id"], body="For Bob")
+        bob.wait_for(contact, "For Bob", "pending")
+        deadline = time.monotonic() + 15
+        while not (messages := alice.call("snapshot")["messages"]):
+            assert time.monotonic() < deadline
+            time.sleep(.1)
+        [request] = messages
+        assert request["sender"] == invite["id"] and json.loads(request["target"]) == target
+        assert request["status"] in ("queued", "starting", "review")
+
+
 def check_topics(root):
     with running_pair(root) as (alice, bob):
         for peer in (alice, bob):
@@ -272,4 +292,6 @@ if __name__ == "__main__":
         exercise(Path(root))
     with tempfile.TemporaryDirectory(prefix="pigeon-topics-") as root:
         check_topics(Path(root))
+    with tempfile.TemporaryDirectory(prefix="pigeon-friend-route-") as root:
+        check_paired_route(Path(root))
     print("Two-worker HTTPS pairing, topics, retries, scoped follow-ups, timestamps, restart and quota passed")

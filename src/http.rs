@@ -239,12 +239,10 @@ async fn submit(
     let topic = friend_topic(&headers)?;
     let mut conn = db()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (guest, target): (bool, Option<String>) = tx
-        .query_row(
-            "SELECT guests,target FROM boxes WHERE name=?",
-            [&name],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let guest: bool = tx
+        .query_row("SELECT guests FROM boxes WHERE name=?", [&name], |r| {
+            r.get(0)
+        })
         .optional()?
         .ok_or(Error(404, "unknown_inbox"))?;
     let sender = if let Some(token) = bearer(&headers)? {
@@ -266,10 +264,12 @@ async fn submit(
         )?;
         id
     };
-    let (allowed, auto, remaining): (bool, bool, bool) = tx.query_row(
-        "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()),auto,
-        quota=-1 OR used < CASE WHEN quota=-2 THEN guest_quota ELSE quota END
-        FROM grants JOIN boxes ON boxes.name=grants.box WHERE id=? AND box=?",
+    let (allowed, remaining, target): (bool, bool, Option<String>) = tx.query_row(
+        "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()),
+         quota=-1 OR used < CASE WHEN quota=-2 THEN b.guest_quota ELSE quota END,
+         CASE WHEN g.trusted AND g.auto THEN coalesce(r.target,b.target) END
+         FROM grants g JOIN boxes b ON b.name=g.box LEFT JOIN source_routes r USING(box,id)
+         WHERE g.id=? AND g.box=?",
         params![sender, name],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -320,7 +320,7 @@ async fn submit(
         return Err(Error(429, "inbox_full"));
     }
     let id = secret();
-    let state = if auto && target.is_some() {
+    let state = if target.is_some() {
         "queued"
     } else {
         "pending"

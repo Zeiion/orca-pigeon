@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS grants (
     PRIMARY KEY (box, id)
 );
 
+CREATE TABLE IF NOT EXISTS source_routes (
+    box TEXT NOT NULL,
+    id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY (box, id)
+);
+
+CREATE TRIGGER IF NOT EXISTS delete_source_route AFTER DELETE ON grants
+BEGIN
+    DELETE FROM source_routes WHERE box=OLD.box AND id=OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     box TEXT NOT NULL,

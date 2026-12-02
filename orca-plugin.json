@@ -24,7 +24,7 @@
       "caption": "Choose where trusted requests go when they arrive."
     }
   ],
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "A LAN messenger and agent inbox for Orca. Invite a teammate to chat peer-to-peer, or send a task over HTTP and follow its receipt while a person, bot or agent handles it.",
   "license": "MIT",
   "engines": {

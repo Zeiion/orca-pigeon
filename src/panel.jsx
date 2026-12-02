@@ -421,6 +421,13 @@ function Mail({ s }) {
           <Heading level={3}>{m.topic_title || m.note || m.sender}</Heading>
           <Badge>{mailStatus(m)}</Badge>
         </Row>
+        <Text muted size="xs">
+          {msg(
+            m.sender.startsWith('ip:')
+              ? 'Received by IP without a credential'
+              : 'Received with an invitation credential',
+          )}
+        </Text>
         <Row wrap gap="sm">
           {thread.hasOlder && (
             <Button
@@ -543,7 +550,9 @@ function Mail({ s }) {
                   set(replyKey, '')
                   set(threadBefore, null)
                   set(expandedTurns, {})
-                  set(override, null)
+                  const previous = m.status === 'review' && m.target ? JSON.parse(m.target) : null
+                  set(override, previous)
+                  if (previous) void prepareRoute(previous)
                 })
               }
             >
@@ -770,7 +779,14 @@ function ShareNetwork({ s, showLinks = true }) {
   )
 }
 
+function savedMailboxTarget() {
+  const box = read(snapshot)?.boxes?.find((b) => b.name === read(mailbox))
+  return box?.target ? JSON.parse(box.target) : null
+}
+
 function newSource(kind) {
+  const mailboxTarget = savedMailboxTarget()
+  if (mailboxTarget) void prepareRoute(mailboxTarget)
   set(source, {
     kind,
     ip: '',
@@ -778,20 +794,24 @@ function newSource(kind) {
     quota: '2',
     expires: '',
     trusted: kind === 'invite',
-    auto: false,
+    route: kind === 'invite' ? { kind: 'inherit' } : null,
     blocked: false,
     inheritQuota: kind === 'ip',
   })
 }
 
 function editSource(row) {
+  const custom = row.route_target ? JSON.parse(row.route_target) : null
+  const mailboxTarget = savedMailboxTarget()
+  if (mailboxTarget) void prepareRoute(mailboxTarget)
+  if (custom) void prepareRoute(custom)
   set(source, {
     ...row,
     kind: row.id.startsWith('ip:') ? 'ip' : 'invite',
     quota: String(row.quota),
     expires: row.expires ? new Date(row.expires * 1000).toISOString().slice(0, 10) : '',
     trusted: !!row.trusted,
-    auto: !!row.auto,
+    route: row.trusted && row.auto ? custom || { kind: 'inherit' } : null,
     blocked: !!row.blocked,
     inheritQuota: !!row.inherits_quota,
   })
@@ -841,7 +861,8 @@ function Sources({ s, endpoint }) {
           ...(form.inheritQuota ? {} : { quota: integer(form.quota, -1) }),
           expires: expiry(form.expires),
           trusted: form.trusted,
-          auto: form.auto,
+          auto: !!form.route,
+          target: form.route?.kind === 'inherit' ? null : checkedTarget(form.route),
           blocked: form.blocked,
           inheritQuota: form.inheritQuota,
         }
@@ -923,15 +944,22 @@ function Sources({ s, endpoint }) {
           <Switch
             label={msg('Trust this source')}
             checked={form.trusted}
-            onChange={(trusted) => patch(source, { trusted, auto: trusted && form.auto })}
+            onChange={(trusted) => patch(source, { trusted, route: null })}
           />
         )}
-        <Switch
-          label={msg('Allow automatic dispatch')}
-          checked={form.auto}
+        <RoutePicker
+          value={form.route}
+          mailboxTarget={savedMailboxTarget()}
           disabled={!form.trusted}
-          onChange={(auto) => patch(source, { auto })}
+          change={(route) => patch(source, { route })}
         />
+        {!isIp && (
+          <Text muted size="xs">
+            {msg(
+              'This route applies when the sender accepts the invite in Pigeon or sends its bearer token.',
+            )}
+          </Text>
+        )}
         {(editing || isIp) && (
           <Switch
             label={msg('Disable access')}
