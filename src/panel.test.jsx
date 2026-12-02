@@ -1,0 +1,512 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+import { interfaceOptions, socketAddress, splitAddress } from './network.mjs'
+
+test('prepare the receiver, retry in Chinese, and open the mailbox when the worker is ready', async () => {
+  let state = 'missing'
+  let attempts = 0
+  const host = mockHost({
+    requests: {
+      pigeon({ op }) {
+        if (op === 'language') return {}
+        if (op === 'setupReceiver') {
+          attempts++
+          state = 'building'
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return state === 'ready'
+          ? {
+              boxes: [{ name: 'inbox', guests: 1 }],
+              grants: [],
+              messages: [],
+              interfaces: [],
+              friends: [],
+              service: { online: false },
+              listener: { address: '127.0.0.1:9468' },
+            }
+          : {
+              setup: {
+                state,
+                detail: state === 'error' ? 'Cargo was not found in PATH or ~/.cargo/bin.' : '',
+              },
+              listener: null,
+            }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.equal(view.find({ type: 'Link' }).props.href, 'https://rustup.rs')
+    assert.ok(!view.find({ text: 'Start receiving' }))
+    await view.press({ text: 'Set up receiver' })
+    assert.ok(view.find({ type: 'Spinner', label: 'Building the receiver…' }))
+    assert.ok(!view.find({ text: 'Set up receiver' }))
+    await view.press({ label: 'Mailbox settings' })
+    await view.select({ label: 'Language' }, 'zh-CN')
+    await view.press({ label: '关闭设置' })
+    state = 'error'
+    await view.post('pigeon.refresh', {})
+    assert.ok(view.find({ text: '在 PATH 或 ~/.cargo/bin 中找不到 Cargo。' }))
+    await view.press({ text: '重新准备' })
+    assert.ok(view.find({ type: 'Spinner', label: '正在编译收件服务…' }))
+    state = 'ready'
+    await view.post('pigeon.refresh', {})
+    assert.ok(view.find({ text: '启用收件服务' }))
+    assert.ok(view.find({ type: 'Toolbar', label: '信箱导航' }))
+    assert.equal(attempts, 2)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('segments fill equal columns and remember the active view across themes and panel reloads', async () => {
+  const host = mockHost({
+    requests: {
+      pigeon() {
+        return {
+          boxes: [{ name: 'inbox', guests: 1 }],
+          grants: [],
+          messages: [],
+          interfaces: [],
+          friends: [],
+          service: { online: false },
+        }
+      },
+    },
+  })
+  for (const theme of ['light', 'dark']) {
+    const view = await mount(panel, { host, theme })
+    try {
+      const walk = (node) =>
+        typeof node === 'string' ? [] : [node, ...(node.children || []).flatMap(walk)]
+      const group = () =>
+        walk(view.tree()).find((node) => node.type === 'Box' && node.props.columns === 2)
+      assert.deepEqual(
+        [group().props.width, group().props.border, group().props.radius],
+        ['100%', true, 'md'],
+      )
+      const selected = () =>
+        group().children.find((node) => node.props.background === 'muted').children[0].children[0]
+      assert.equal(selected(), theme === 'light' ? 'Friends' : 'Inbox')
+      await view.press({ text: theme === 'light' ? 'Inbox' : 'Friends' })
+      assert.equal(selected(), theme === 'light' ? 'Inbox' : 'Friends')
+      assert.deepEqual(view.errors, [])
+      assert.deepEqual(view.warnings, [])
+    } finally {
+      await view.unmount()
+    }
+  }
+})
+
+test('default to English, persist the selected language, and chat without translating user content', async () => {
+  const peer = { id: 'peer-1', name: '访问来源', last_body: '你好' }
+  const chat = [
+    { seq: 1, incoming: 1, created: 1700000000, body: '你好', status: 'done', answer: '开始对话' },
+  ]
+  const changes = []
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'language') {
+          changes.push(data.language)
+          return {}
+        }
+        if (op === 'friend_send') {
+          assert.deepEqual(data, { box: 'inbox', id: peer.id, body: '保存来源权限' })
+          chat.unshift({
+            seq: 2,
+            incoming: 0,
+            created: 1700000100,
+            body: data.body,
+            status: 'sending',
+          })
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox', guests: 1 }],
+          messages: [],
+          grants: [],
+          friends: [peer],
+          chat: data.friend === peer.id ? chat : [],
+          service: { online: false },
+          interfaces: [],
+        }
+      },
+    },
+  })
+  let view = await mount(panel, { host, locale: 'zh-CN' })
+  try {
+    assert.ok(view.find({ type: 'Toolbar', label: 'Mailbox navigation' }))
+    assert.equal(
+      view.find({ type: 'Button', text: 'Friends' }).props.tooltip,
+      'Current view: Friends',
+    )
+    assert.ok(view.find({ label: peer.name }))
+    await view.press({ label: peer.name })
+    assert.ok(view.find({ text: 'Reply · 开始对话' }))
+    await view.type({ label: 'Message' }, '保存来源权限')
+    await view.press({ label: 'Mailbox settings' })
+    assert.equal(view.find({ label: 'Language' }).props.value, 'en')
+    await view.select({ label: 'Language' }, 'zh-CN')
+    assert.equal(view.persisted.storage.language, 'zh-CN')
+    await view.press({ label: '关闭设置' })
+    assert.equal(view.find({ label: '消息' }).props.value, '保存来源权限')
+    await view.press({ text: '发送消息' })
+    assert.ok(view.find({ text: '待发送' }))
+    assert.ok(view.find({ text: '保存来源权限' }))
+    assert.ok(view.find({ text: '回复 · 开始对话' }))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    await view.unmount()
+    view = await mount(panel, { host, locale: 'en' })
+    assert.ok(view.find({ label: '信箱导航' }))
+    await view.press({ label: '信箱设置' })
+    await view.select({ label: '语言' }, 'en')
+    await view.press({ label: 'Close settings' })
+    await view.press({ text: 'Inbox' })
+    assert.equal(view.persisted.storage.mailboxView, 'mail')
+    assert.ok(view.find({ type: 'EmptyState' }).props.title === 'No requests yet')
+    assert.deepEqual(changes, ['zh-CN', 'en'])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('accept a friend invitation and show remote diagnostics in English', async () => {
+  const link = 'http://10.0.0.3/i/inbox#invite=' + 'a'.repeat(32)
+  let peer
+  let attempts = 0
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'acceptFriend') {
+          assert.deepEqual(data, { box: 'inbox', link })
+          if (attempts++ === 0) throw Error('invalid_or_redeemed_invite')
+          peer = { id: 'joined', name: 'Jules' }
+          return peer
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox', guests: 1 }],
+          grants: [],
+          messages: [],
+          friends: peer ? [peer] : [],
+          chat: [],
+          service: { online: true, primary: '10.0.0.4', endpoints: [] },
+          interfaces: [],
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ text: 'Add friend' })
+    await view.type({ label: 'Colleague’s invitation link' }, link)
+    await view.press({ text: 'Accept and start chat' })
+    assert.ok(view.find({ text: 'The invitation is invalid or has already been used.' }))
+    await view.press({ text: 'Accept and start chat' })
+    assert.ok(view.find({ text: 'Jules' }))
+    assert.ok(view.find({ text: 'No messages yet.' }))
+    await view.press({ text: 'Back to friends' })
+    assert.ok(view.find({ label: 'Friends list' }))
+    assert.ok(view.find({ label: 'Jules' }))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () => {
+  const v6 = 'fd00::32'
+  const options = interfaceOptions({
+    lo0: [{ family: 'IPv4', address: '127.0.0.1' }],
+    en5: [
+      { family: 'IPv6', address: v6 },
+      { family: 'IPv6', address: 'fe80::4' },
+    ],
+  })
+  assert.deepEqual(
+    options.map((o) => o.value),
+    ['127.0.0.1', v6],
+  )
+  assert.deepEqual(splitAddress(socketAddress(v6, 9468)), { ip: v6, port: '9468' })
+  const endpoints = [{ ip: '127.0.0.1', origin: 'https://127.0.0.1:9468', cert: 'cert.pem' }]
+  const grants = []
+  const host = mockHost({
+    storage: { language: 'zh-CN' },
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'invite') {
+          assert.equal(data.note, '设计组')
+          grants.push({ ...data, id: 'test-invite', used: 0, invite_tag: 'first' })
+          return { id: 'test-invite', code: 'b'.repeat(32), invite_tag: 'first' }
+        }
+        if (op === 'reissue_invite') {
+          assert.deepEqual(data, { box: 'inbox', id: 'test-invite' })
+          grants[0].invite_tag = 'second'
+          return { id: 'test-invite', code: 'c'.repeat(32), invite_tag: 'second' }
+        }
+        if (op === 'shareAddress') {
+          assert.equal(data.ip, v6)
+          assert.equal(data.protocol, 'http')
+          endpoints.push({ ip: v6, protocol: 'http', origin: 'http://[fd00::32]:9469', cert: null })
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox', guests: 1 }],
+          messages: [],
+          grants,
+          interfaces: options,
+          service: { online: true, primary: '127.0.0.1', endpoints },
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: '信箱设置' })
+    await view.press({ label: '展开邀请与访问来源' })
+    await view.select({ label: '分享网口' }, v6)
+    await view.select({ label: '分享协议' }, 'http')
+    await view.press({ text: '创建邀请' })
+    assert.ok(view.find({ text: '生成邀请链接' }).disabled)
+    await view.press({ text: '在此地址开放收件' })
+    assert.ok(!view.find({ text: '生成邀请链接' }).disabled)
+    await view.type({ label: '私人备注' }, '设计组')
+    await view.press({ text: '生成邀请链接' })
+    assert.equal(
+      view.find({ label: '一次性邀请链接' }).props.code,
+      'http://[fd00::32]:9469/i/inbox#invite=' + 'b'.repeat(32),
+    )
+    await view.press({ label: '收起分享地址' })
+    await view.press({ label: '展开分享地址' })
+    assert.equal(
+      view.find({ label: '投递地址（POST）' }).props.code,
+      'http://[fd00::32]:9469/v1/inboxes/inbox/requests',
+    )
+    assert.equal(
+      view.find({ label: 'OpenAPI 接口定义' }).props.code,
+      'http://[fd00::32]:9469/openapi.json',
+    )
+    await view.press({ text: '给已有邀请换地址' })
+    const suffix = '/i/inbox?lang=zh-CN#invite=' + 'a'.repeat(32)
+    await view.type({ label: '已有邀请链接' }, 'https://127.0.0.1:9468' + suffix)
+    await view.press({ text: '使用所选网口' })
+    assert.equal(
+      view.find({ label: '一次性邀请链接' }).props.code,
+      'http://[fd00::32]:9469' + suffix,
+    )
+    await view.press({ label: '设计组' })
+    await view.press({ text: '重新生成邀请链接' })
+    const reissued = 'http://[fd00::32]:9469/i/inbox#invite=' + 'c'.repeat(32)
+    assert.equal(view.find({ label: '一次性邀请链接' }).props.code, reissued)
+    await view.press({ text: '返回列表' })
+    assert.equal(view.find({ label: '一次性邀请链接' }).props.code, reissued)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('manage a source from the list, including search and cancelling a deletion', async () => {
+  let rows = []
+  const calls = []
+  const host = mockHost({
+    storage: { language: 'zh-CN' },
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'snapshot')
+          return {
+            boxes: [{ name: 'inbox', guests: 1 }],
+            service: { online: false },
+            grants: rows,
+            messages: [],
+            interfaces: [],
+          }
+        calls.push(op)
+        assert.equal(data.box, 'inbox')
+        switch (op) {
+          case 'add_ip':
+            rows = [{ ...data, id: 'ip:' + data.ip, used: 0, inherits_quota: 1 }]
+            break
+          case 'access':
+            assert.equal(data.id, rows[0].id)
+            rows = [{ ...rows[0], ...data }]
+            break
+          case 'delete_source':
+            assert.equal(data.id, rows[0].id)
+            rows = []
+            break
+          default:
+            throw Error(op)
+        }
+        return {}
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: '信箱设置' })
+    await view.press({ label: '展开邀请与访问来源' })
+    await view.press({ text: '新增来源' })
+    await view.type({ label: 'IP 地址' }, '10.0.0.12')
+    await view.type({ label: '私人备注' }, '测试来源')
+    await view.press({ text: '添加 IP 来源' })
+    await view.type({ label: '搜索来源' }, '0.0.12')
+    await view.press({ label: '测试来源' })
+    await view.type({ label: '私人备注' }, '已编辑', { replace: true })
+    await view.toggle({ label: '信任此来源' })
+    await view.press({ text: '保存来源权限' })
+    assert.ok(rows[0].trusted)
+    await view.press({ label: '已编辑' })
+    const actions = view.find({ type: 'Row', text: /保存来源权限\s*删除来源/ })
+    assert.ok(actions?.props.wrap)
+    await view.press({ text: '删除来源' })
+    await view.press({ text: '取消删除' })
+    assert.equal(rows.length, 1)
+    await view.press({ text: '删除来源' })
+    await view.press({ text: '确认删除' })
+    assert.deepEqual(calls, ['add_ip', 'access', 'delete_source'])
+    assert.equal(rows.length, 0)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('start receiving from the inbox and stop from any tab', async () => {
+  const listener = { address: '127.0.0.1:9469', keep: true, autoStart: false }
+  const calls = []
+  let online = false
+  const host = mockHost({
+    storage: { language: 'zh-CN' },
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'snapshot') {
+          return {
+            boxes: [{ name: 'inbox', guests: 1 }],
+            messages: [],
+            grants: [],
+            service: {
+              online,
+              primary: '127.0.0.1',
+              endpoints: online
+                ? [{ ip: '127.0.0.1', origin: 'https://127.0.0.1:9469', cert: '/tmp/cert.pem' }]
+                : [],
+            },
+            interfaces: [{ value: '127.0.0.1', label: 'lo0 · IPv4 · 127.0.0.1' }],
+            listener,
+          }
+        }
+        calls.push({ op, data })
+        online = op === 'start'
+        return {}
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ text: '好友' })
+    assert.ok(view.find({ text: '启用收件服务' }))
+    await view.press({ text: '收件' })
+    await view.press({ text: '启用收件服务' })
+    assert.deepEqual(calls, [{ op: 'start', data: listener }])
+    assert.ok(view.find({ text: '收件中' }))
+    await view.press({ text: '好友' })
+    await view.press({ text: '停止收件服务' })
+    assert.deepEqual(calls[1], { op: 'stop', data: {} })
+    assert.ok(view.find({ text: '启用收件服务' }))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('save visitor limits and route to a model or Bot from the mailbox settings', async () => {
+  const box = { name: 'inbox', guests: 1, guest_quota: 2, target: null }
+  const saved = []
+  const host = mockHost({
+    storage: { language: 'zh-CN' },
+    requests: {
+      pigeon({ op, data }) {
+        switch (op) {
+          case 'snapshot':
+            return {
+              boxes: [box],
+              messages: [],
+              grants: [],
+              service: { online: false },
+              interfaces: [{ value: '127.0.0.1', label: 'lo0 · IPv4 · 127.0.0.1' }],
+            }
+          case 'targets':
+            return {
+              agents: [{ value: 'codex', label: 'Codex' }],
+              workspaces: [{ value: 'demo', label: '/tmp/demo' }],
+              bots: [{ value: 'atlas', label: 'Atlas' }],
+              sessions: [],
+            }
+          case 'botChats':
+            assert.equal(data.id, 'atlas')
+            return [{ value: 'support', label: 'Support' }]
+          case 'box':
+            saved.push(data)
+            Object.assign(box, {
+              guests: Number(data.guests),
+              guest_quota: data.guestQuota ?? box.guest_quota,
+              target: JSON.stringify(data.target),
+            })
+            return {}
+          default:
+            throw new Error(op)
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: '信箱设置' })
+    await view.type({ label: '每个 IP 的累计额度' }, '7', { replace: true })
+    await view.select({ label: '接待方式' }, 'new')
+    await view.select({ label: 'Agent' }, 'codex')
+    await view.select({ label: '工作目录' }, 'demo')
+    await view.type({ label: '接待模型' }, 'model-a')
+    await view.press({ text: '保存信箱设置' })
+    assert.deepEqual(saved[0], {
+      box: 'inbox',
+      guests: true,
+      guestQuota: 7,
+      target: { kind: 'new', agent: 'codex', workspace: 'demo', model: 'model-a' },
+    })
+    await view.select({ label: '未持凭证的请求' }, 'deny')
+    await view.select({ label: '接待方式' }, 'bot')
+    await view.select({ label: '接待 Bot' }, 'atlas')
+    await view.select({ label: 'Bot 对话' }, 'support')
+    await view.press({ text: '保存信箱设置' })
+    assert.deepEqual(saved[1], {
+      box: 'inbox',
+      guests: false,
+      target: { kind: 'bot', id: 'atlas', chat: 'support' },
+    })
+    await view.select({ label: '未持凭证的请求' }, 'allow')
+    await view.select({ label: '接待方式' }, 'manual')
+    await view.press({ text: '保存信箱设置' })
+    assert.deepEqual(saved[2], { box: 'inbox', guests: true, guestQuota: 7, target: null })
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+  }
+})

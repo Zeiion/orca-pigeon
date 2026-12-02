@@ -1,0 +1,1383 @@
+import {
+  atom,
+  read,
+  set,
+  update,
+  plugin,
+  Stack,
+  Row,
+  Box,
+  Text,
+  Heading,
+  Image,
+  Button,
+  IconButton,
+  Badge,
+  Toolbar,
+  Link,
+  Select,
+  Input,
+  Textarea,
+  Switch,
+  Separator,
+  List,
+  ListItem,
+  EmptyState,
+  Callout,
+  CodeView,
+  Spinner,
+} from 'orca'
+import { dateTime, errorText, language, languages, msg } from './i18n'
+import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
+import { socketAddress, splitAddress } from './network.mjs'
+
+const snapshot = atom(null),
+  tab = atom('mailboxView', 'friends', { persist: 'storage' }),
+  mailbox = atom('inbox'),
+  before = atom(null)
+const error = atom(''),
+  busy = atom(false)
+const config = atom(null),
+  listen = atom({ address: '127.0.0.1:9468', keep: false, autoStart: false })
+const newName = atom(''),
+  folder = atom(''),
+  selected = atom(''),
+  reply = atom(''),
+  override = atom(null)
+const source = atom(null),
+  share = atom(null),
+  sourcePage = atom(0),
+  findSource = atom(''),
+  boxQuery = atom('')
+const shareIp = atom(''),
+  shareProtocol = atom(''),
+  existingInvite = atom(null)
+const sections = atom({})
+const settingsOpen = atom(false),
+  addingFriend = atom(false),
+  friendId = atom(''),
+  friendInvite = atom(''),
+  chatDraft = atom(''),
+  chatBefore = atom(null)
+const names = {
+  pending: 'Awaiting claim',
+  claimed: 'Claimed',
+  queued: 'Queued',
+  starting: 'Dispatching',
+  running: 'Dispatched',
+  done: 'Replied',
+  declined: 'Declined',
+  review: 'Needs review',
+}
+const patch = (a, fields) => update(a, (current) => ({ ...current, ...fields }))
+
+function boxDraft(row) {
+  return {
+    guests: !!row.guests,
+    guestQuota: String(row.guest_quota ?? 2),
+    target: row.target ? JSON.parse(row.target) : null,
+  }
+}
+
+let revision = 0
+async function refresh() {
+  const seq = ++revision,
+    box = read(mailbox)
+  const s = await request('snapshot', {
+    box,
+    before: read(before),
+    friend: read(friendId) || null,
+    chatBefore: read(chatBefore),
+  })
+  if (seq !== revision) return
+  if (s.setup) {
+    set(snapshot, s)
+    return
+  }
+  if (!read(snapshot)?.boxes && s.listener) set(listen, s.listener)
+  const row = s.boxes.find((b) => b.name === box)
+  if (!read(config) && row) set(config, boxDraft(row))
+  set(snapshot, s)
+}
+
+export function setup(ctx) {
+  const reload = () => {
+    if (read(ctx.visible)) return refresh().catch((e) => set(error, e.message))
+  }
+  ctx.subscriptions.push(plugin.on('pigeon.refresh', reload))
+  void refresh().catch((e) => set(error, e.message))
+  return () => {
+    revision++
+  }
+}
+
+async function act(fn) {
+  if (read(busy)) return
+  set(busy, true)
+  set(error, '')
+  try {
+    await fn()
+    await refresh()
+  } catch (e) {
+    set(error, e.message)
+  } finally {
+    set(busy, false)
+  }
+}
+
+function chooseBox(name) {
+  set(mailbox, name)
+  set(before, null)
+  set(config, null)
+  set(selected, '')
+  set(source, null)
+  set(share, null)
+  set(sourcePage, 0)
+  set(existingInvite, null)
+  set(findSource, '')
+  set(boxQuery, '')
+  set(friendId, '')
+  set(chatBefore, null)
+  set(chatDraft, '')
+  set(addingFriend, false)
+  set(friendInvite, '')
+  const row = read(snapshot)?.boxes.find((b) => b.name === name)
+  if (read(snapshot)) patch(snapshot, { messages: [], grants: [] })
+  if (row) {
+    const draft = boxDraft(row)
+    set(config, draft)
+    if (read(settingsOpen) && draft.target) void prepareRoute(draft.target)
+  }
+}
+
+function changeTab(value) {
+  set(tab, value)
+  set(error, '')
+}
+
+function integer(value, min) {
+  if (
+    !/^-?\d+$/.test(String(value).trim()) ||
+    !Number.isSafeInteger(Number(value)) ||
+    Number(value) < min
+  )
+    throw Error(
+      min === 1
+        ? 'Enter a positive whole number for the per-IP limit.'
+        : 'Enter a whole number for the limit. Use -1 for unlimited.',
+    )
+  return Number(value)
+}
+function expiry(s) {
+  if (!s.trim()) return 0
+  const t = Date.parse(s + 'T23:59:59Z')
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(s) ||
+    !Number.isFinite(t) ||
+    new Date(t).toISOString().slice(0, 10) !== s
+  )
+    throw Error('Enter a valid date in YYYY-MM-DD format.')
+  return Math.floor(t / 1000)
+}
+
+function Section({ title, defaultOpen = false, children }) {
+  const open = read(sections)[title] ?? defaultOpen
+  return (
+    <Stack gap="sm">
+      <Row justify="between" align="center">
+        <Heading level={3}>{msg(title)}</Heading>
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon={open ? 'collapse' : 'expand'}
+          label={(open ? msg('Collapse ') : msg('Expand ')) + msg(title)}
+          onPress={() => patch(sections, { [title]: !open })}
+        />
+      </Row>
+      {open && children}
+    </Stack>
+  )
+}
+
+function Settings({ s }) {
+  const c = read(config),
+    l = read(listen),
+    box = read(mailbox),
+    online = s.service.online
+  if (!c) return <Spinner label={msg('Loading mailbox settings')} />
+  return (
+    <Stack gap="md">
+      <Heading level={3}>{msg('Guest requests')}</Heading>
+      <Select
+        label={msg('Requests without a credential')}
+        value={c.guests ? 'allow' : 'deny'}
+        options={[
+          { value: 'allow', label: msg('Allow up to the per-IP limit') },
+          { value: 'deny', label: msg('Require a credential') },
+        ]}
+        onChange={(v) => patch(config, { guests: v === 'allow' })}
+      />
+      {c.guests && (
+        <Stack gap="xs">
+          <Input
+            label={msg('Lifetime limit per IP')}
+            value={c.guestQuota}
+            onChange={(guestQuota) => patch(config, { guestQuota })}
+          />
+          <Text size="xs" muted>
+            {msg(
+              'Each mailbox counts requests separately. You can claim requests from untrusted senders.',
+            )}
+          </Text>
+        </Stack>
+      )}
+      <Separator />
+      <Heading level={3}>{msg('Default routing')}</Heading>
+      <RoutePicker value={c.target} change={(target) => patch(config, { target })} />
+      <Button
+        disabled={read(busy)}
+        onPress={() =>
+          act(async () => {
+            await request('box', {
+              box,
+              guests: c.guests,
+              ...(c.guests && { guestQuota: integer(c.guestQuota, 1) }),
+              target: checkedTarget(c.target),
+            })
+            set(config, null)
+          })
+        }
+      >
+        {msg('Save mailbox settings')}
+      </Button>
+      <Separator />
+      <Section title="Receiving service" defaultOpen={!online}>
+        <Stack gap="sm">
+          <Select
+            label={msg('Network interface')}
+            value={splitAddress(l.address).ip}
+            options={interfaceLabels(s.interfaces)}
+            disabled={online}
+            onChange={(ip) =>
+              patch(listen, { address: socketAddress(ip, splitAddress(l.address).port || '9468') })
+            }
+          />
+          <Input
+            label={msg('Listen address and port')}
+            value={l.address}
+            disabled={online}
+            onChange={(address) => patch(listen, { address })}
+          />
+          <Switch
+            label={msg('Keep receiving after Orca exits')}
+            checked={l.keep}
+            disabled={online}
+            onChange={(keep) => patch(listen, { keep })}
+          />
+          <Switch
+            label={msg('Start receiving when the plugin is enabled')}
+            checked={l.autoStart}
+            disabled={online}
+            onChange={(autoStart) => patch(listen, { autoStart })}
+          />
+          {online && (
+            <Text muted size="xs">
+              {s.service.cert}
+            </Text>
+          )}
+        </Stack>
+      </Section>
+      <Section title="Add a workspace">
+        <Stack gap="sm">
+          <Input
+            label={msg('Local folder')}
+            placeholder={msg('Absolute path')}
+            value={read(folder)}
+            onChange={(v) => set(folder, v)}
+          />
+          <Button
+            variant="outline"
+            disabled={!read(folder).trim() || read(busy)}
+            onPress={() =>
+              act(async () => {
+                await request('folder', { path: read(folder).trim() })
+                await loadRoutes(true)
+                set(folder, '')
+              })
+            }
+          >
+            {msg('Add to Orca')}
+          </Button>
+        </Stack>
+      </Section>
+      <Section title="New mailbox">
+        <Stack gap="sm">
+          <Input
+            label={msg('Mailbox name')}
+            placeholder={msg('e.g. design-review')}
+            value={read(newName)}
+            onChange={(v) => set(newName, v)}
+          />
+          <Button
+            variant="outline"
+            disabled={!read(newName).trim() || read(busy)}
+            onPress={() =>
+              act(async () => {
+                const name = read(newName).trim()
+                if (s.boxes.some((b) => b.name === name))
+                  throw Error('A mailbox with this name already exists.')
+                await request('box', { box: name, guests: true, guestQuota: 2, target: null })
+                chooseBox(name)
+                set(newName, '')
+              })
+            }
+          >
+            {msg('Create mailbox')}
+          </Button>
+        </Stack>
+      </Section>
+    </Stack>
+  )
+}
+
+function Mail({ s }) {
+  const rows = s.messages,
+    m = rows.find((row) => row.id === read(selected))
+  if (m) {
+    const action = (op, fields = {}) =>
+      act(async () => {
+        await request(op, { id: m.id, ...fields })
+        if (op !== 'claim') set(selected, '')
+      })
+    return (
+      <Stack gap="md">
+        <Button variant="ghost" onPress={() => set(selected, '')}>
+          {msg('Back to inbox')}
+        </Button>
+        <Row justify="between">
+          <Heading level={3}>{m.note || m.sender}</Heading>
+          <Badge>{msg(names[m.status])}</Badge>
+        </Row>
+        <Text>{m.body}</Text>
+        {m.answer && <Text>{m.status === 'review' ? errorText(m.answer) : m.answer}</Text>}
+        {m.tracking && (
+          <Text size="xs" muted>
+            {'Orca · ' + m.tracking}
+          </Text>
+        )}
+        {m.tracking && JSON.parse(m.target)?.kind === 'new' && (
+          <Button variant="outline" onPress={() => action('focus', { id: m.tracking })}>
+            {msg('Open agent terminal')}
+          </Button>
+        )}
+        {m.status === 'running' && (
+          <Button variant="outline" onPress={() => action('inspect_run')}>
+            {msg('Review the result')}
+          </Button>
+        )}
+        {['pending', 'claimed', 'review'].includes(m.status) && (
+          <Stack gap="sm">
+            <Separator />
+            <Textarea
+              label={msg('Your reply')}
+              rows={3}
+              value={read(reply)}
+              onChange={(v) => set(reply, v)}
+            />
+            <Row wrap>
+              <Button
+                disabled={!read(reply).trim()}
+                onPress={() => action('reply', { answer: read(reply) })}
+              >
+                {msg('Reply')}
+              </Button>
+              {m.status === 'pending' && (
+                <Button variant="outline" onPress={() => action('claim')}>
+                  {msg('Claim')}
+                </Button>
+              )}
+              <Button variant="ghost" onPress={() => action('decline', { answer: read(reply) })}>
+                {msg('Decline')}
+              </Button>
+            </Row>
+            <Section title="Send to Orca">
+              <Stack gap="sm">
+                <RoutePicker
+                  value={read(override)}
+                  change={(v) => set(override, v)}
+                  fallback="Use mailbox default"
+                />
+                <Button
+                  variant="outline"
+                  onPress={() =>
+                    act(async () => {
+                      await request('dispatch', { id: m.id, target: checkedTarget(read(override)) })
+                      set(selected, '')
+                    })
+                  }
+                >
+                  {msg('Dispatch request')}
+                </Button>
+              </Stack>
+            </Section>
+          </Stack>
+        )}
+      </Stack>
+    )
+  }
+  return (
+    <Stack gap="md">
+      {!rows.length ? (
+        <EmptyState
+          icon="book"
+          title={read(before) ? msg('No older requests') : msg('No requests yet')}
+          description={
+            s.service.online
+              ? msg('Incoming requests will appear here.')
+              : msg('Start receiving to accept requests.')
+          }
+        />
+      ) : (
+        <List label={msg('Incoming requests')}>
+          {rows.map((m) => (
+            <ListItem
+              key={m.id}
+              icon="file-text"
+              title={(m.note || m.sender).slice(0, 120)}
+              description={m.body.slice(0, 100)}
+              onPress={() => {
+                set(selected, m.id)
+                set(reply, '')
+                set(override, null)
+              }}
+            >
+              <Row gap="sm">
+                <Text muted size="xs">
+                  {msg(names[m.status])}
+                </Text>
+                <Text muted size="xs">
+                  {dateTime(m.created)}
+                </Text>
+              </Row>
+            </ListItem>
+          ))}
+        </List>
+      )}
+      <Row>
+        {read(before) && (
+          <Button variant="ghost" onPress={() => act(() => set(before, null))}>
+            {msg('Latest requests')}
+          </Button>
+        )}
+        {rows.length === 20 && (
+          <Button variant="ghost" onPress={() => act(() => set(before, rows[rows.length - 1].seq))}>
+            {msg('Older requests')}
+          </Button>
+        )}
+      </Row>
+    </Stack>
+  )
+}
+
+function AccessFields({ form, change, inherit = false }) {
+  return (
+    <Stack gap="sm">
+      <Input label={msg('Private note')} value={form.note} onChange={(note) => change({ note })} />
+      {inherit && (
+        <Switch
+          label={msg('Use the mailbox per-IP limit')}
+          checked={form.inheritQuota}
+          onChange={(inheritQuota) => change({ inheritQuota })}
+        />
+      )}
+      {!form.inheritQuota && (
+        <Input
+          label={msg('Request limit (-1 for unlimited)')}
+          value={form.quota}
+          onChange={(quota) => change({ quota })}
+        />
+      )}
+      <Input
+        label={msg('Expiration date')}
+        placeholder={msg('YYYY-MM-DD, or leave blank for no expiration')}
+        value={form.expires}
+        onChange={(expires) => change({ expires })}
+      />
+    </Stack>
+  )
+}
+
+function selectedIp(service) {
+  return read(shareIp) || service.preferred || service.primary
+}
+
+function interfaceLabels(options) {
+  return options.map((option) => ({
+    ...option,
+    label: option.label.replace(/（仅本机）$/, () => msg(' (this device only)')),
+  }))
+}
+
+function selectedEndpoint(service) {
+  return service.endpoints?.find(
+    (e) =>
+      e.ip === selectedIp(service) &&
+      (e.protocol || 'https') === (read(shareProtocol) || service.preferredProtocol || 'https'),
+  )
+}
+
+function ShareNetwork({ s, showLinks = true }) {
+  const { service } = s
+  if (!service.online)
+    return (
+      <Text muted size="xs">
+        {msg('Start receiving to choose a sharing interface.')}
+      </Text>
+    )
+  const ip = selectedIp(service),
+    protocol = read(shareProtocol) || service.preferredProtocol || 'https',
+    active = selectedEndpoint(service)
+  const choose = (ip, protocol) => {
+    set(shareIp, ip)
+    set(shareProtocol, protocol)
+    if (service.endpoints.some((e) => e.ip === ip && (e.protocol || 'https') === protocol))
+      void act(() => request('shareAddress', { ip, protocol }))
+  }
+  return (
+    <Stack gap="sm">
+      <Select
+        label={msg('Sharing interface')}
+        value={ip}
+        options={interfaceLabels(s.interfaces)}
+        onChange={(value) => choose(value, protocol)}
+      />
+      <Select
+        label={msg('Sharing protocol')}
+        value={protocol}
+        options={[
+          { value: 'http', label: msg('LAN HTTP (no certificate)') },
+          { value: 'https', label: 'HTTPS' },
+        ]}
+        onChange={(v) => choose(ip, v)}
+      />
+      {protocol === 'http' && (
+        <Text muted size="xs">
+          {msg('HTTP sends credentials and messages in plain text. Use it on a trusted LAN.')}
+        </Text>
+      )}
+      {!active ? (
+        <Button
+          variant="outline"
+          disabled={read(busy) || !s.interfaces.some((o) => o.value === ip)}
+          onPress={() => act(() => request('shareAddress', { ip, protocol }))}
+        >
+          {msg('Receive at this address')}
+        </Button>
+      ) : (
+        <Stack gap="sm">
+          {(ip === '::1' || ip.startsWith('127.')) && (
+            <Text muted size="xs">
+              {msg(
+                'Only this device can reach this address. Choose a LAN address to share with a colleague.',
+              )}
+            </Text>
+          )}
+          {showLinks && (
+            <Stack gap="sm">
+              <CodeView
+                label={msg('User guide URL')}
+                code={active.origin + '/i/' + read(mailbox)}
+                wrap
+              />
+              <CodeView
+                label={msg('Request URL (POST)')}
+                code={active.origin + '/v1/inboxes/' + read(mailbox) + '/requests'}
+                wrap
+              />
+              <CodeView
+                label={msg('OpenAPI specification')}
+                code={active.origin + '/openapi.json'}
+                wrap
+              />
+            </Stack>
+          )}
+          {showLinks && active.cert && (
+            <Section title="HTTPS certificate for this address">
+              <CodeView code={active.cert} label={msg('Certificate file')} wrap />
+            </Section>
+          )}
+          {showLinks && (ip !== service.primary || protocol === 'http') && (
+            <Button
+              variant="ghost"
+              disabled={read(busy)}
+              onPress={() =>
+                act(async () => {
+                  await request('unshareAddress', { ip, protocol })
+                  set(shareIp, service.primary)
+                  set(shareProtocol, 'https')
+                })
+              }
+            >
+              {msg('Stop receiving at this address')}
+            </Button>
+          )}
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+function newSource(kind) {
+  set(source, {
+    kind,
+    ip: '',
+    note: '',
+    quota: '2',
+    expires: '',
+    trusted: kind === 'invite',
+    auto: false,
+    blocked: false,
+    inheritQuota: kind === 'ip',
+  })
+}
+
+function editSource(row) {
+  set(source, {
+    ...row,
+    kind: row.id.startsWith('ip:') ? 'ip' : 'invite',
+    quota: String(row.quota),
+    expires: row.expires ? new Date(row.expires * 1000).toISOString().slice(0, 10) : '',
+    trusted: !!row.trusted,
+    auto: !!row.auto,
+    blocked: !!row.blocked,
+    inheritQuota: !!row.inherits_quota,
+  })
+}
+
+function sourceStatus(r) {
+  if (r.blocked) return msg('Disabled')
+  if (r.expires && r.expires <= Date.now() / 1000) return msg('Expired')
+  if (r.redeemed && r.invite_tag) return msg('Replacement invite pending')
+  if (!r.id.startsWith('ip:') && !r.redeemed) return msg('Invitation pending')
+  return r.trusted ? msg('Trusted') : msg('Guest')
+}
+
+function canIssueInvite(row) {
+  return row && !row.blocked && (!row.expires || row.expires > Date.now() / 1000)
+}
+
+function InviteLink({ s, endpoint, sourceId }) {
+  const shown = read(share)
+  if (!endpoint || !shown || shown.box !== read(mailbox) || (sourceId && sourceId !== shown.id))
+    return null
+  if (shown.id) {
+    const row = s.grants.find((r) => r.id === shown.id)
+    if (!canIssueInvite(row) || !row.invite_tag || row.invite_tag !== shown.invite_tag) return null
+  }
+  return (
+    <CodeView
+      label={msg('One-time invitation link')}
+      code={endpoint.origin + '/i/' + shown.box + (shown.query || '') + '#invite=' + shown.code}
+      wrap
+    />
+  )
+}
+
+function Sources({ s, endpoint }) {
+  const form = read(source),
+    box = read(mailbox)
+  if (form) {
+    const editing = !!form.id,
+      isIp = form.kind === 'ip',
+      current = editing && !isIp ? s.grants.find((r) => r.id === form.id) : null
+    const save = () =>
+      act(async () => {
+        const data = {
+          box,
+          note: form.note.trim(),
+          ...(form.inheritQuota ? {} : { quota: integer(form.quota, -1) }),
+          expires: expiry(form.expires),
+          trusted: form.trusted,
+          auto: form.auto,
+          blocked: form.blocked,
+          inheritQuota: form.inheritQuota,
+        }
+        if (editing) await request('access', { ...data, id: form.id })
+        else if (isIp) await request('add_ip', { ...data, ip: form.ip.trim() })
+        else {
+          const grant = await request('invite', data)
+          set(share, { ...grant, box })
+        }
+        set(source, null)
+        if (!editing) set(findSource, '')
+        set(sourcePage, 0)
+      })
+    return (
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Heading level={3}>
+            {editing ? msg('Edit source') : isIp ? msg('Add source') : msg('Create invitation')}
+          </Heading>
+          <Button size="sm" variant="ghost" onPress={() => set(source, null)}>
+            {msg('Back to list')}
+          </Button>
+        </Row>
+        {editing ? (
+          <Stack gap="xs">
+            <Text>{isIp ? form.id.slice(3) : msg('Invitation credential') + ' · ' + form.id}</Text>
+            <Text muted size="xs">
+              {msg('Requests sent: {count}', { count: form.used })}
+            </Text>
+          </Stack>
+        ) : (
+          <Select
+            label={msg('Source type')}
+            value={form.kind}
+            options={[
+              { value: 'ip', label: msg('IP address') },
+              { value: 'invite', label: msg('Invitation credential') },
+            ]}
+            onChange={newSource}
+          />
+        )}
+        {editing && !isIp && (
+          <Stack gap="xs">
+            <Button
+              variant="outline"
+              icon="refresh"
+              disabled={read(busy) || !endpoint || !canIssueInvite(current)}
+              onPress={() =>
+                act(async () => {
+                  const grant = await request('reissue_invite', { box, id: form.id })
+                  set(share, { ...grant, box })
+                })
+              }
+            >
+              {msg('Regenerate invitation link')}
+            </Button>
+            <Text muted size="xs">
+              {!canIssueInvite(current)
+                ? msg('Enable this source and save a valid expiration date.')
+                : !endpoint
+                  ? msg('Start receiving and enable the sharing interface.')
+                  : msg(
+                      'The old link expires immediately. Existing credentials work until your colleague redeems the new link.',
+                    )}
+            </Text>
+            <InviteLink s={s} endpoint={endpoint} sourceId={form.id} />
+          </Stack>
+        )}
+        {isIp && !editing && (
+          <Input
+            label={msg('IP address')}
+            placeholder={msg('IPv4 or IPv6')}
+            value={form.ip}
+            onChange={(ip) => patch(source, { ip })}
+          />
+        )}
+        <AccessFields form={form} change={(f) => patch(source, f)} inherit={isIp} />
+        {(editing || isIp) && (
+          <Switch
+            label={msg('Trust this source')}
+            checked={form.trusted}
+            onChange={(trusted) => patch(source, { trusted, auto: trusted && form.auto })}
+          />
+        )}
+        <Switch
+          label={msg('Allow automatic dispatch')}
+          checked={form.auto}
+          disabled={!form.trusted}
+          onChange={(auto) => patch(source, { auto })}
+        />
+        {(editing || isIp) && (
+          <Switch
+            label={msg('Disable access')}
+            checked={form.blocked}
+            onChange={(blocked) => patch(source, { blocked })}
+          />
+        )}
+        {!editing && !isIp && endpoint && (
+          <Text muted size="xs">
+            {msg('Invitation address') + ' · ' + endpoint.origin}
+          </Text>
+        )}
+        <Row gap="md" align="center" wrap>
+          <Button
+            disabled={read(busy) || (!editing && (isIp ? !form.ip.trim() : !endpoint))}
+            onPress={save}
+          >
+            {editing
+              ? msg('Save source permissions')
+              : isIp
+                ? msg('Add IP source')
+                : msg('Generate invitation link')}
+          </Button>
+          {editing && !form.confirming && (
+            <Button
+              tone="danger"
+              variant="ghost"
+              onPress={() => patch(source, { confirming: true })}
+            >
+              {msg('Delete source')}
+            </Button>
+          )}
+        </Row>
+        {!editing && !isIp && !endpoint && (
+          <Text muted size="xs">
+            {msg('Enable receiving on the sharing interface first.')}
+          </Text>
+        )}
+        {editing && form.confirming && (
+          <Callout tone="warning" title={msg('Delete this source?')}>
+            <Text>
+              {isIp
+                ? msg(
+                    'This removes the permissions for this IP. Future requests follow the guest policy and count toward the existing limit.',
+                  )
+                : msg(
+                    'The invitation and its credentials will stop working immediately. Earlier requests will stay in the inbox.',
+                  )}
+            </Text>
+            <Row gap="md" align="center" wrap>
+              <Button
+                tone="danger"
+                disabled={read(busy)}
+                onPress={() =>
+                  act(async () => {
+                    await request('delete_source', { id: form.id, box })
+                    const shown = read(share)
+                    if (shown && (!shown.id || shown.id === form.id)) set(share, null)
+                    set(source, null)
+                  })
+                }
+              >
+                {msg('Confirm deletion')}
+              </Button>
+              <Button variant="ghost" onPress={() => patch(source, { confirming: false })}>
+                {msg('Cancel deletion')}
+              </Button>
+            </Row>
+          </Callout>
+        )}
+      </Stack>
+    )
+  }
+  const query = read(findSource).trim().toLowerCase()
+  const rows = s.grants.filter((r) => !query || (r.note + ' ' + r.id).toLowerCase().includes(query))
+  const page = Math.min(read(sourcePage), Math.max(0, Math.ceil(rows.length / 20) - 1))
+  return (
+    <Stack gap="sm">
+      <Row justify="between" align="center">
+        <Heading level={3}>{msg('Access sources')}</Heading>
+        <Button size="sm" variant="outline" onPress={() => newSource('ip')}>
+          {msg('Add source')}
+        </Button>
+      </Row>
+      {s.grants.length > 0 && (
+        <Input
+          label={msg('Search sources')}
+          placeholder={msg('Note, IP address, or source ID')}
+          value={read(findSource)}
+          onChange={(v) => {
+            set(findSource, v)
+            set(sourcePage, 0)
+          }}
+        />
+      )}
+      {rows.length ? (
+        <List label={msg('Source list')}>
+          {rows.slice(page * 20, (page + 1) * 20).map((r) => {
+            const ip = r.id.startsWith('ip:') ? r.id.slice(3) : null
+            const label = r.note || ip || msg('Invite ') + r.id.slice(0, 8)
+            return (
+              <ListItem
+                key={r.id}
+                title={label.slice(0, 120)}
+                description={[
+                  ip && r.note ? ip : ip ? msg('IP address') : msg('Invitation credential'),
+                  sourceStatus(r),
+                  r.used + '/' + (r.quota < 0 ? msg('unlimited') : r.quota),
+                ].join(' · ')}
+                onPress={() => editSource(r)}
+              />
+            )
+          })}
+        </List>
+      ) : (
+        <EmptyState
+          icon="link"
+          title={s.grants.length ? msg('No matching sources') : msg('No access sources yet')}
+        />
+      )}
+      {rows.length > 20 && (
+        <Row gap="sm">
+          <Button variant="ghost" disabled={page === 0} onPress={() => set(sourcePage, page - 1)}>
+            {msg('Previous page')}
+          </Button>
+          <Text muted size="xs">
+            {page + 1 + ' / ' + Math.ceil(rows.length / 20)}
+          </Text>
+          <Button
+            variant="ghost"
+            disabled={(page + 1) * 20 >= rows.length}
+            onPress={() => set(sourcePage, page + 1)}
+          >
+            {msg('Next page')}
+          </Button>
+        </Row>
+      )}
+    </Stack>
+  )
+}
+
+function Access({ s }) {
+  const box = read(mailbox),
+    endpoint = selectedEndpoint(s.service),
+    form = read(source),
+    link = read(existingInvite)
+  if (form)
+    return (
+      <Stack gap="md">
+        <Sources s={s} endpoint={endpoint} />
+        {form.kind === 'invite' && !endpoint && s.service.online && (
+          <Stack gap="sm">
+            <Separator />
+            <Heading level={3}>{msg('Sharing address')}</Heading>
+            <ShareNetwork s={s} showLinks={false} />
+          </Stack>
+        )}
+      </Stack>
+    )
+  if (link !== null)
+    return (
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Heading level={3}>{msg('Change the address on an invitation')}</Heading>
+          <Button size="sm" variant="ghost" onPress={() => set(existingInvite, null)}>
+            {msg('Back to list')}
+          </Button>
+        </Row>
+        <Input
+          label={msg('Existing invitation link')}
+          value={link}
+          onChange={(v) => set(existingInvite, v)}
+        />
+        <ShareNetwork s={s} showLinks={false} />
+        <Button
+          disabled={!endpoint || !link.trim() || read(busy)}
+          onPress={() =>
+            act(() => {
+              const m =
+                /^https?:\/\/[^/?#]+\/i\/([A-Za-z0-9_-]+)(\?lang=(?:en|zh|zh-CN))?#invite=([0-9a-f]{32})$/.exec(
+                  link.trim(),
+                )
+              if (!m || m[1] !== box)
+                throw Error('Paste the full invitation link for this mailbox.')
+              set(share, { query: m[2], code: m[3], box })
+              set(existingInvite, null)
+            })
+          }
+        >
+          {msg('Use selected interface')}
+        </Button>
+      </Stack>
+    )
+  return (
+    <Stack gap="md">
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Heading level={3}>{msg('Share an invitation')}</Heading>
+          <Button size="sm" variant="outline" icon="link" onPress={() => newSource('invite')}>
+            {msg('Create invitation')}
+          </Button>
+        </Row>
+        <InviteLink s={s} endpoint={endpoint} />
+        <Button size="sm" variant="ghost" onPress={() => set(existingInvite, '')}>
+          {msg('Change the address on an invitation')}
+        </Button>
+      </Stack>
+      <Separator />
+      <Sources s={s} endpoint={endpoint} />
+      <Separator />
+      <Section title="Sharing address" defaultOpen>
+        <ShareNetwork s={s} />
+      </Section>
+    </Stack>
+  )
+}
+
+function Friends({ s }) {
+  const box = read(mailbox),
+    id = read(friendId)
+  const friends = s.friends || [],
+    peer = friends.find((p) => p.id === id)
+  const openChat = (id) => {
+    set(friendId, id)
+    set(chatBefore, null)
+    set(chatDraft, '')
+    patch(snapshot, { chat: [] })
+  }
+  if (read(source)) return <Access s={s} />
+  if (read(addingFriend))
+    return (
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Heading level={3}>{msg('Add friend')}</Heading>
+          <Button variant="ghost" onPress={() => set(addingFriend, false)}>
+            {msg('Back to friends')}
+          </Button>
+        </Row>
+        <Input
+          label={msg('Colleague’s invitation link')}
+          value={read(friendInvite)}
+          placeholder={msg('Paste the full URL, including #invite=')}
+          onChange={(v) => set(friendInvite, v)}
+        />
+        <Text muted size="xs">
+          {msg(
+            'Accepting adds you both as friends. Messages from this friend use this mailbox’s default per-IP limit and wait for you to claim them.',
+          )}
+        </Text>
+        <Text muted size="xs">
+          {msg(
+            'Both devices need a sharing address the other can reach, using the same IP version (IPv4 or IPv6).',
+          )}
+        </Text>
+        <Button
+          icon="link"
+          disabled={read(busy) || !s.service.online || !read(friendInvite).trim()}
+          onPress={() =>
+            act(async () => {
+              const p = await request('acceptFriend', { box, link: read(friendInvite) })
+              if (read(mailbox) !== box) return
+              set(friendInvite, '')
+              set(addingFriend, false)
+              openChat(p.id)
+            })
+          }
+        >
+          {msg('Accept and start chat')}
+        </Button>
+        {!s.service.online && (
+          <Text muted size="xs">
+            {msg('Start receiving first.')}
+          </Text>
+        )}
+        <Section title="Sharing interface">
+          <ShareNetwork s={s} showLinks={false} />
+        </Section>
+      </Stack>
+    )
+  if (peer) {
+    const messages = [...(s.chat || [])].reverse()
+    const disabled = peer.blocked || (peer.expires && peer.expires <= Date.now() / 1000)
+    return (
+      <Stack gap="md">
+        <Row justify="between" align="center">
+          <Heading level={3}>{peer.name}</Heading>
+          <Button variant="ghost" onPress={() => openChat('')}>
+            {msg('Back to friends')}
+          </Button>
+        </Row>
+        <Row gap="sm" wrap>
+          {messages.length === 50 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => act(() => set(chatBefore, messages[0].seq))}
+            >
+              {msg('Older messages')}
+            </Button>
+          )}
+          {read(chatBefore) && (
+            <Button size="sm" variant="ghost" onPress={() => act(() => set(chatBefore, null))}>
+              {msg('Latest messages')}
+            </Button>
+          )}
+        </Row>
+        {messages.map((m) => (
+          <Stack key={String(m.seq)} gap="xs">
+            <Row gap="sm">
+              <Text weight="semibold">{m.incoming ? peer.name : msg('Me')}</Text>
+              <Text muted size="xs">
+                {dateTime(m.created)}
+              </Text>
+            </Row>
+            <Text>{m.body}</Text>
+            {m.answer && (
+              <Text>
+                {msg('Reply') + ' · ' + (m.status === 'review' ? errorText(m.answer) : m.answer)}
+              </Text>
+            )}
+            <Text muted size="xs">
+              {m.error
+                ? errorText(m.error)
+                : msg(names[m.status] || (m.status === 'sending' ? 'Sending' : 'Send failed'))}
+            </Text>
+            {!m.incoming && m.error && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={read(busy) || !!disabled}
+                onPress={() => act(() => request('friend_retry', { box, id, seq: m.seq }))}
+              >
+                {msg('Retry message')}
+              </Button>
+            )}
+          </Stack>
+        ))}
+        {!messages.length && <Text muted>{msg('No messages yet.')}</Text>}
+        <Textarea
+          label={msg('Message')}
+          rows={2}
+          value={read(chatDraft)}
+          onChange={(v) => set(chatDraft, v)}
+        />
+        <Row gap="sm" wrap>
+          <Button
+            disabled={read(busy) || !!disabled || !read(chatDraft).trim()}
+            onPress={() =>
+              act(async () => {
+                const body = read(chatDraft)
+                await request('friend_send', { box, id, body })
+                if (read(friendId) === id && read(chatDraft) === body) {
+                  set(chatDraft, '')
+                  set(chatBefore, null)
+                }
+              })
+            }
+          >
+            {msg('Send message')}
+          </Button>
+          <Button
+            variant="ghost"
+            onPress={() => {
+              const row = s.grants.find((r) => r.id === id)
+              if (row) editSource(row)
+            }}
+          >
+            {msg('Friend permissions')}
+          </Button>
+        </Row>
+      </Stack>
+    )
+  }
+  return (
+    <Stack gap="md">
+      <Row gap="sm" wrap>
+        <Button size="sm" icon="add" onPress={() => set(addingFriend, true)}>
+          {msg('Add friend')}
+        </Button>
+        <Button size="sm" variant="outline" icon="link" onPress={() => newSource('invite')}>
+          {msg('Create invitation')}
+        </Button>
+      </Row>
+      <InviteLink s={s} endpoint={selectedEndpoint(s.service)} />
+      {friends.length ? (
+        <List label={msg('Friends list')}>
+          {friends.map((p) => (
+            <ListItem
+              key={p.id}
+              title={p.name}
+              description={
+                p.blocked
+                  ? msg('Disabled')
+                  : (p.last_body || msg('Start a conversation')).slice(0, 100)
+              }
+              onPress={() => act(() => openChat(p.id))}
+            />
+          ))}
+        </List>
+      ) : (
+        <EmptyState
+          icon="link"
+          title={msg('No friends yet')}
+          description={msg(
+            'Invite a colleague or accept their invitation to start a conversation.',
+          )}
+        />
+      )}
+    </Stack>
+  )
+}
+
+function MailboxNavigation({ view }) {
+  return (
+    <Toolbar label={msg('Mailbox navigation')} gap="none">
+      <Box columns={2} width="100%" border radius="md" padding="xs" gap="none">
+        {[
+          ['friends', 'Friends'],
+          ['mail', 'Inbox'],
+        ].map(([value, label]) => (
+          <Box
+            key={value}
+            align="stretch"
+            radius="sm"
+            background={view === value ? 'muted' : 'none'}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              tooltip={
+                view === value ? msg('Current view: {name}', { name: msg(label) }) : undefined
+              }
+              onPress={() => changeTab(value)}
+            >
+              {msg(label)}
+            </Button>
+          </Box>
+        ))}
+      </Box>
+    </Toolbar>
+  )
+}
+
+function ReceiverSetup({ setup }) {
+  const building = setup.state === 'building'
+  const failed = setup.state === 'error'
+  return (
+    <Stack gap="sm">
+      <Heading level={3}>{msg('Receiver setup')}</Heading>
+      <Text>
+        {msg(
+          'Pigeon builds its receiver on this Mac. You need Rust with Cargo and Apple’s Command Line Tools. The first build downloads the dependency versions pinned in Cargo.lock.',
+        )}
+      </Text>
+      <Link href="https://rustup.rs">{msg('Install Rust and Cargo')}</Link>
+      {failed && (
+        <Callout tone="danger" title={msg('Receiver setup failed')}>
+          {setup.detail && <Text>{errorText(setup.detail)}</Text>}
+        </Callout>
+      )}
+      {building ? (
+        <Spinner label={msg('Building the receiver…')} />
+      ) : (
+        <Button disabled={read(busy)} onPress={() => act(() => request('setupReceiver'))}>
+          {failed ? msg('Retry setup') : msg('Set up receiver')}
+        </Button>
+      )}
+    </Stack>
+  )
+}
+
+export default function Panel() {
+  const data = read(snapshot),
+    s = data?.setup ? null : data,
+    view = read(tab),
+    box = read(mailbox)
+  return (
+    <Box padding="md" gap="md">
+      <Stack gap="xs">
+        <Row justify="between" align="center">
+          <Row gap="xs" align="center">
+            <Image src="assets/pigeon.png" alt="" size="xs" fit="contain" />
+            <Heading level={2}>{msg('Pigeon mailbox')}</Heading>
+          </Row>
+          <Row gap="xs" align="center">
+            {s && (
+              <Button
+                size="sm"
+                variant={s.service.online ? 'outline' : 'solid'}
+                icon={s.service.online ? 'stop' : 'play'}
+                disabled={read(busy)}
+                onPress={() =>
+                  act(() => (s.service.online ? request('stop') : request('start', read(listen))))
+                }
+              >
+                {s.service.online ? msg('Stop receiving') : msg('Start receiving')}
+              </Button>
+            )}
+            <IconButton
+              size="sm"
+              variant="ghost"
+              icon={read(settingsOpen) ? 'close' : 'settings'}
+              label={read(settingsOpen) ? msg('Close settings') : msg('Mailbox settings')}
+              onPress={() => {
+                set(settingsOpen, !read(settingsOpen))
+                if (s) set(error, '')
+                if (read(settingsOpen) && read(config)?.target)
+                  void prepareRoute(read(config).target)
+              }}
+            />
+          </Row>
+        </Row>
+        {s && (
+          <Row gap="xs" align="center">
+            <Text muted size="xs">
+              {s.service.online ? msg('Receiving') : msg('Stopped')}
+            </Text>
+            {s.boxes.length === 1 && (
+              <Text muted size="xs">
+                {'· ' + box}
+              </Text>
+            )}
+          </Row>
+        )}
+      </Stack>
+      {read(settingsOpen) && (
+        <Stack gap="sm">
+          <Heading level={2}>{msg('Mailbox settings')}</Heading>
+          <Select
+            label={msg('Language')}
+            value={read(language)}
+            options={languages}
+            onChange={(value) => {
+              set(language, value)
+              return request('language', { language: value }).catch((e) => set(error, e.message))
+            }}
+          />
+        </Stack>
+      )}
+      {read(error) && (
+        <Callout tone="danger" title={msg('Couldn’t complete this action')}>
+          <Text>{errorText(read(error))}</Text>
+          <Button variant="ghost" onPress={() => act(refresh)}>
+            {msg('Reload')}
+          </Button>
+        </Callout>
+      )}
+      {data?.setup ? (
+        <ReceiverSetup setup={data.setup} />
+      ) : !s ? (
+        !read(error) && <Spinner label={msg('Loading mailbox')} />
+      ) : (
+        <Stack gap="md">
+          {s.boxes.length > 100 && (
+            <Input
+              label={msg('Filter mailboxes')}
+              value={read(boxQuery)}
+              onChange={(v) => set(boxQuery, v)}
+            />
+          )}
+          {s.boxes.length > 1 && (
+            <Choice
+              label={msg('Current mailbox')}
+              value={box}
+              query={read(boxQuery)}
+              options={s.boxes.map((b) => ({ value: b.name, label: b.name }))}
+              onChange={(name) => act(() => chooseBox(name))}
+            />
+          )}
+          {read(settingsOpen) ? (
+            <Stack gap="md">
+              <Section title="Invitations and access">
+                <Access s={s} />
+              </Section>
+              <Settings s={s} />
+            </Stack>
+          ) : (
+            <Stack gap="md">
+              <MailboxNavigation view={view} />
+              {view === 'mail' ? <Mail s={s} /> : <Friends s={s} />}
+            </Stack>
+          )}
+          {s.service.online && !read(settingsOpen) && view === 'mail' && (
+            <Section title="Share the user guide">
+              <ShareNetwork s={s} />
+            </Section>
+          )}
+        </Stack>
+      )}
+    </Box>
+  )
+}

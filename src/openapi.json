@@ -1,0 +1,235 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pigeon Inbox API",
+    "version": "0.0.1",
+    "description": "Send messages and read their receipts. An ordinary client can exchange an invite for a bearer token. Two Pigeon inboxes can use the same kind of invite to pair for two-way messaging. Each inbox owner sets their own incoming quotas and dispatch policy. The service fills in servers with the address used to read this document."
+  },
+  "servers": [{ "url": "/" }],
+  "paths": {
+    "/i/{name}": {
+      "get": {
+        "operationId": "getInboxGuide",
+        "summary": "Read the inbox guide and its current guest policy",
+        "parameters": [
+          { "$ref": "#/components/parameters/InboxName" },
+          { "name": "lang", "in": "query", "description": "Choose the guide language. zh and zh-CN select Simplified Chinese.", "schema": { "type": "string", "enum": ["en", "zh", "zh-CN"], "default": "en" } }
+        ],
+        "responses": {
+          "200": { "description": "Markdown guide with absolute request URLs", "content": { "text/markdown": { "schema": { "type": "string" } } } },
+          "404": { "$ref": "#/components/responses/UnknownInbox" },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/exchange": {
+      "post": {
+        "operationId": "exchangeInvite",
+        "summary": "Exchange a single-use invite for an inbox credential",
+        "description": "For ordinary clients. Read code from the #invite= fragment of the original share link. Exchanging it consumes it. A Pigeon client adding a friend uses the resolve and accept operations instead.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "required": ["code"], "properties": { "code": { "$ref": "#/components/schemas/OpaqueId" } }
+          } } }
+        },
+        "responses": {
+          "200": { "description": "Save the token and present it as Bearer when submitting and reading receipts.", "content": { "application/json": { "schema": {
+            "type": "object", "required": ["token"], "properties": { "token": { "$ref": "#/components/schemas/OpaqueId" } }
+          } } } },
+          "400": { "$ref": "#/components/responses/MalformedJson" },
+          "403": { "$ref": "#/components/responses/InvalidInvite" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "415": { "$ref": "#/components/responses/MediaType" },
+          "422": { "$ref": "#/components/responses/InvalidJsonFields" },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/inboxes/{name}/friends/resolve": {
+      "post": {
+        "operationId": "resolveFriendInvite",
+        "summary": "Look up the inviter before pairing",
+        "description": "Read the inbox name from the link path and the code from its #invite= fragment. This lookup leaves the invite available for accept. The same paired client may also resolve its last accepted code to resume an interrupted handshake.",
+        "parameters": [{ "$ref": "#/components/parameters/InboxName" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": {
+            "schema": { "type": "object", "required": ["code"], "properties": { "code": { "$ref": "#/components/schemas/OpaqueId" } } },
+            "example": { "code": "00000000000040008000000000000001" }
+          } }
+        },
+        "responses": {
+          "200": {
+            "description": "The inviter's grant ID and display name (the inbox name if no profile is set).",
+            "content": { "application/json": {
+              "schema": { "type": "object", "required": ["id", "name"], "properties": {
+                "id": { "$ref": "#/components/schemas/OpaqueId" }, "name": { "type": "string" }
+              } },
+              "example": { "id": "00000000000040008000000000000002", "name": "desk" }
+            } }
+          },
+          "400": { "$ref": "#/components/responses/MalformedJson" },
+          "403": { "$ref": "#/components/responses/InvalidInvite" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "415": { "$ref": "#/components/responses/MediaType" },
+          "422": { "$ref": "#/components/responses/InvalidJsonFields" },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/inboxes/{name}/friends/accept": {
+      "post": {
+        "operationId": "acceptFriendInvite",
+        "summary": "Accept an invite and register credentials in both directions",
+        "description": "The accepting client prepares a local grant and two distinct random tokens, then sends them to the inviter. On success the inviter consumes the invite and returns the same ID as resolve. If the response is lost, resend the original payload from the same IP. The sample credentials illustrate a local test only.",
+        "parameters": [{ "$ref": "#/components/parameters/InboxName" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["code", "origin", "peer_box", "peer_id", "name", "token", "back_token"],
+              "properties": {
+                "code": { "$ref": "#/components/schemas/OpaqueId", "description": "The invite code sent to resolve." },
+                "origin": { "type": "string", "format": "uri", "pattern": "^https?://(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]+$", "description": "The accepting client's HTTP or HTTPS receiver. Use a literal IP and an explicit nonzero port, with IPv6 in brackets. The IP must match the source of this connection. Both receivers need to be reachable for two-way delivery." },
+                "peer_box": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Name of the accepting client's inbox." },
+                "peer_id": { "$ref": "#/components/schemas/PeerHex", "description": "ID of the grant in the accepting client's inbox." },
+                "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S", "description": "Accepting client's display name. Must contain a non-whitespace character and fit in 128 UTF-8 bytes." },
+                "token": { "$ref": "#/components/schemas/PeerHex", "description": "Bearer token the accepting client uses to send to the inviter." },
+                "back_token": { "$ref": "#/components/schemas/PeerHex", "description": "Different bearer token the inviter uses to send back to the accepting client's inbox." }
+              }
+            },
+            "example": {
+              "code": "00000000000040008000000000000001", "origin": "http://127.0.0.1:9469",
+              "peer_box": "inbox", "peer_id": "00000000000040008000000000000003", "name": "laptop",
+              "token": "00000000000040008000000000000004", "back_token": "00000000000040008000000000000005"
+            }
+          } }
+        },
+        "responses": {
+          "200": {
+            "description": "Pairing completed, or the original handshake was replayed. Each side stores a separate outgoing credential.",
+            "content": { "application/json": {
+              "schema": { "type": "object", "required": ["id"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" } } },
+              "example": { "id": "00000000000040008000000000000002" }
+            } }
+          },
+          "400": {
+            "description": "invalid_peer for an invalid return address, ID, name or tokens. Malformed JSON produces plain text.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "invalid_peer" } },
+              "text/plain": { "schema": { "type": "string" } }
+            }
+          },
+          "403": { "$ref": "#/components/responses/InvalidInvite", "description": "invalid_or_redeemed_invite also covers a replay with changed credentials or return address." },
+          "409": {
+            "description": "The inviter's grant is paired to another peer_id.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "already_paired" } } }
+          },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "415": { "$ref": "#/components/responses/MediaType" },
+          "422": { "$ref": "#/components/responses/InvalidJsonFields" },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/inboxes/{name}/requests": {
+      "post": {
+        "operationId": "submitRequest",
+        "summary": "Submit a message",
+        "description": "Guests use the inbox's per-IP policy. Invited clients send a bearer token. Retries are deduplicated per inbox and sender. The sender supplies the body and the owner chooses how to handle it.",
+        "security": [{ "accessToken": [] }, {}],
+        "parameters": [
+          { "$ref": "#/components/parameters/InboxName" },
+          {
+            "name": "Idempotency-Key", "in": "header", "required": true,
+            "description": "Generate a random UUID v4 per message. Retry with the same key, identity and body. Guests also use the key to read this message's receipt.",
+            "schema": { "type": "string", "format": "uuid" },
+            "example": "10000000-0000-4000-8000-000000000001"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "required": ["body"], "additionalProperties": false,
+            "properties": { "body": { "type": "string", "minLength": 1, "maxLength": 16384, "description": "Must contain a non-whitespace character and fit in 16,384 UTF-8 bytes." } }
+          }, "example": { "body": "Could you review the design?" } } }
+        },
+        "responses": {
+          "202": { "description": "Accepted, initially pending or queued", "content": { "application/json": { "schema": {
+            "allOf": [{ "$ref": "#/components/schemas/Submission" }, { "properties": { "status": { "enum": ["pending", "queued"] } } }]
+          } } } },
+          "200": { "description": "Retry with the same key and body. Returns the original ID and current status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Submission" } } } },
+          "400": {
+            "description": "use_random_uuid_v4_idempotency_key or invalid_body. Malformed JSON produces plain text.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Error" } },
+              "text/plain": { "schema": { "type": "string" } }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ApiError", "description": "invalid_authorization. Supply a bearer credential." },
+          "403": { "$ref": "#/components/responses/ApiError", "description": "invitation_required, invalid_credential or access_revoked" },
+          "404": { "$ref": "#/components/responses/UnknownInbox" },
+          "409": { "$ref": "#/components/responses/ApiError", "description": "key_reused_with_different_body. This key was used for a different message." },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "415": { "$ref": "#/components/responses/MediaType" },
+          "422": { "$ref": "#/components/responses/InvalidJsonFields" },
+          "429": { "$ref": "#/components/responses/ApiError", "description": "quota_exhausted (sender's lifetime quota reached) or inbox_full (256 messages still open in this inbox)" },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/requests/{id}": {
+      "get": {
+        "operationId": "getReceipt",
+        "summary": "Read the state and answer of a message you sent",
+        "security": [{ "accessToken": [] }, { "guestReceipt": [] }],
+        "parameters": [{
+          "name": "id", "in": "path", "required": true, "description": "The id from the submission response", "schema": { "$ref": "#/components/schemas/OpaqueId" }
+        }],
+        "responses": {
+          "200": { "description": "Receipt. done and declined are terminal states.", "content": { "application/json": { "schema": {
+            "allOf": [{ "$ref": "#/components/schemas/Submission" }, {
+              "type": "object", "required": ["answer"], "properties": { "answer": { "type": ["string", "null"], "description": "Answer or decline reason in a terminal state, otherwise null." } }
+            }]
+          } } } },
+          "401": { "$ref": "#/components/responses/ApiError", "description": "credential_required or invalid_authorization" },
+          "404": { "$ref": "#/components/responses/ApiError", "description": "unknown_receipt. Unknown ID, incorrect credential or revoked access." },
+          "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "accessToken": { "type": "http", "scheme": "bearer", "description": "Use the bearer token obtained from an invite exchange or pairing." },
+      "guestReceipt": { "type": "apiKey", "in": "header", "name": "Authorization", "description": "Supply Receipt ORIGINAL_UUID, with the guest's original Idempotency-Key for this message." }
+    },
+    "parameters": {
+      "InboxName": { "name": "name", "in": "path", "required": true, "description": "Name of the recipient's inbox", "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "example": "inbox" }
+    },
+    "schemas": {
+      "OpaqueId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+      "PeerHex": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+      "Submission": {
+        "type": "object", "required": ["id", "status"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/OpaqueId" },
+          "status": { "type": "string", "enum": ["pending", "claimed", "queued", "starting", "running", "review", "done", "declined"] }
+        }
+      },
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } }
+    },
+    "responses": {
+      "ApiError": { "description": "Pigeon API error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "InvalidInvite": { "description": "The invite is unknown, already used, expired or revoked.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "invalid_or_redeemed_invite" } } } },
+      "UnknownInbox": { "$ref": "#/components/responses/ApiError", "description": "unknown_inbox. This inbox does not exist." },
+      "StorageUnavailable": { "$ref": "#/components/responses/ApiError", "description": "storage_unavailable. The inbox database is temporarily unavailable." },
+      "MalformedJson": { "description": "Malformed JSON", "content": { "text/plain": { "schema": { "type": "string" } } } },
+      "TooLarge": { "description": "The JSON request exceeds 32 KiB.", "content": { "text/plain": { "schema": { "type": "string" } } } },
+      "MediaType": { "description": "Supply Content-Type: application/json or a corresponding +json media type.", "content": { "text/plain": { "schema": { "type": "string" } } } },
+      "InvalidJsonFields": { "description": "Missing fields or incompatible JSON type or structure", "content": { "text/plain": { "schema": { "type": "string" } } } }
+    }
+  }
+}

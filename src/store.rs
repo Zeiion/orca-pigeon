@@ -1,0 +1,341 @@
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, Params, params, types::ValueRef};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
+use uuid::Uuid;
+
+pub fn home() -> PathBuf {
+    std::env::var_os("PIGEON_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".pigeon"))
+}
+
+pub fn db() -> Result<Connection> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home())?;
+    let db = Connection::open(home().join("inbox.sqlite3"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+pub fn init(db: &mut Connection) -> Result<()> {
+    // Two first launches cannot switch the same new database to WAL simultaneously.
+    let directory = fs::File::open(home())?;
+    directory.lock()?;
+    db.execute_batch("PRAGMA journal_mode=WAL")?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn secret() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+pub fn hash(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s.as_bytes()))
+}
+
+pub fn share_key(ip: std::net::IpAddr, plain: bool) -> String {
+    if plain {
+        format!("http/{ip}")
+    } else {
+        ip.to_string()
+    }
+}
+
+pub fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(sql)?;
+    let names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let values = stmt.query_map(args, |r| {
+        let mut obj = serde_json::Map::new();
+        for (i, name) in names.iter().enumerate() {
+            let v = match r.get_ref(i)? {
+                ValueRef::Integer(n) => json!(n),
+                ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
+                _ => Value::Null,
+            };
+            obj.insert(name.clone(), v);
+        }
+        Ok(Value::Object(obj))
+    })?;
+    Ok(values.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("缺少 {k}"))
+}
+
+fn target(v: &Value) -> Result<Option<String>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    match field(v, "kind")? {
+        "new" => {
+            field(v, "workspace")?;
+            field(v, "agent")?;
+            if v.get("model").is_some() {
+                field(v, "model")?;
+            }
+        }
+        "chat" | "terminal" | "bot" => {
+            field(v, "id")?;
+        }
+        _ => bail!("未知 Orca 目标"),
+    }
+    Ok(Some(v.to_string()))
+}
+
+pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
+    use rusqlite::TransactionBehavior::Immediate;
+    let tx = db.transaction_with_behavior(Immediate)?;
+    let name = v["box"].as_str().unwrap_or("inbox");
+    let id = v["id"].as_str().unwrap_or("");
+    let mut out = json!({});
+    match op {
+        "snapshot" => {
+            out = json!({
+                "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
+                "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
+                "messages":rows(&tx,"SELECT m.rowid AS seq,m.id,m.box,m.sender,g.note,m.body,m.status,m.target,m.tracking,m.answer,m.created FROM messages m LEFT JOIN grants g ON g.box=m.box AND g.id=m.sender WHERE m.box=? AND m.rowid<? ORDER BY m.rowid DESC LIMIT 20",params![name,v["before"].as_i64().unwrap_or(i64::MAX)])?,
+                "service":rows(&tx,"SELECT key,value FROM runtime",[])?,
+                "friends":rows(&tx,"SELECT f.id,coalesce(nullif(g.note,''),f.name) AS name,g.blocked,g.expires,
+                    (SELECT body FROM friend_chat WHERE box=f.box AND friend=f.id ORDER BY seq DESC LIMIT 1) AS last_body
+                    FROM friends f JOIN grants g ON g.box=f.box AND g.id=f.id WHERE f.box=? AND f.out_token IS NOT NULL
+                    ORDER BY coalesce((SELECT max(seq) FROM friend_chat WHERE box=f.box AND friend=f.id),0) DESC,f.name",[name])?,
+            });
+            if let Some(friend) = v["friend"].as_str() {
+                out["chat"] = json!(rows(&tx,"SELECT c.seq,c.incoming,c.body,c.created,c.error,
+                    CASE WHEN c.incoming THEN m.status ELSE c.status END AS status,
+                    CASE WHEN c.incoming AND m.status IN ('done','declined') THEN m.answer WHEN NOT c.incoming THEN c.answer END AS answer
+                    FROM friend_chat c LEFT JOIN messages m ON c.incoming AND m.id=c.request_id
+                    WHERE c.box=? AND c.friend=? AND c.seq<? ORDER BY c.seq DESC LIMIT 50",
+                    params![name,friend,v["chatBefore"].as_i64().unwrap_or(i64::MAX)])?);
+            }
+        }
+        "box" => {
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
+                "信箱名可使用字母、数字、横线和下划线"
+            );
+            let quota = v
+                .get("guestQuota")
+                .map(|q| {
+                    q.as_i64()
+                        .filter(|n| *n > 0)
+                        .context("每个 IP 的额度须为正整数")
+                })
+                .transpose()?;
+            tx.execute("INSERT INTO boxes(name,guests,target,guest_quota) VALUES(?1,?2,?3,coalesce(?4,2))
+                ON CONFLICT(name) DO UPDATE SET guests=excluded.guests,target=excluded.target,guest_quota=coalesce(?4,boxes.guest_quota)",params![name,v["guests"]==true,target(&v["target"])?,quota])?;
+        }
+        "reissue_invite" => {
+            let id = field(v, "id")?;
+            ensure!(!id.starts_with("ip:"), "仅邀请来源可重新生成链接");
+            let code = secret();
+            let digest = hash(&code);
+            ensure!(
+                tx.execute(
+                    "UPDATE grants SET invite=? WHERE box=? AND id=? AND blocked=0
+                     AND (expires=0 OR expires>unixepoch())",
+                    params![digest, name, id],
+                )? == 1,
+                "邀请来源不存在、已禁用或已过期"
+            );
+            out = json!({"id":id, "code":code, "invite_tag":&digest[..16]});
+        }
+        "invite" | "access" | "add_ip" => {
+            ensure!(
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM boxes WHERE name=?)",
+                    [name],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "信箱不存在"
+            );
+            let quota = v
+                .get("quota")
+                .map(|q| q.as_i64().context("额度须为整数"))
+                .transpose()?
+                .unwrap_or(2);
+            let expiry = v
+                .get("expires")
+                .map(|e| e.as_i64().context("有效期无效"))
+                .transpose()?
+                .unwrap_or(0);
+            ensure!(quota >= -1 && expiry >= 0, "额度或有效期无效");
+            let note = v["note"].as_str().unwrap_or("");
+            let auto = v["auto"] == true;
+            if op == "invite" {
+                let code = secret();
+                let digest = hash(&code);
+                let grant = secret();
+                tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![grant,name,note,digest,auto,quota,expiry])?;
+                out = json!({"code":code,"id":grant,"invite_tag":&digest[..16]});
+            } else {
+                let new_id = if op == "add_ip" {
+                    let ip = field(v, "ip")?
+                        .trim()
+                        .parse::<std::net::IpAddr>()
+                        .context("请输入单个有效的 IPv4 或 IPv6 地址")?;
+                    Some(format!("ip:{}", ip.to_canonical()))
+                } else {
+                    None
+                };
+                let id = new_id.as_deref().unwrap_or(id);
+                let trusted = v["trusted"].as_bool().unwrap_or(!id.starts_with("ip:"));
+                ensure!(!auto || trusted, "自动执行需要先信任此来源");
+                let quota = if id.starts_with("ip:") && v["inheritQuota"] == true {
+                    -2
+                } else {
+                    quota
+                };
+                if op == "add_ip" {
+                    ensure!(
+                        tx.execute(
+                            "INSERT INTO grants(box,id,note,auto,quota,blocked,expires,trusted)
+                       VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(box,id) DO NOTHING",
+                            params![
+                                name,
+                                id,
+                                note,
+                                auto,
+                                quota,
+                                v["blocked"] == true,
+                                expiry,
+                                trusted
+                            ]
+                        )? == 1,
+                        "该 IP 已存在"
+                    );
+                    out = json!({"id":id});
+                } else {
+                    ensure!(tx.execute("UPDATE grants SET note=?,auto=?,quota=?,blocked=?,expires=?,trusted=? WHERE box=? AND id=?",params![note,auto,quota,v["blocked"]==true,expiry,trusted,name,id])?==1,"来源不存在");
+                }
+            }
+        }
+        "delete_source" => {
+            ensure!(
+                tx.execute(
+                    "DELETE FROM grants WHERE box=? AND id=?",
+                    params![name, field(v, "id")?]
+                )? == 1,
+                "来源不存在"
+            );
+        }
+        "claim" | "reply" | "decline" | "dispatch" => {
+            let current: String =
+                tx.query_row("SELECT status FROM messages WHERE id=?", [id], |r| r.get(0))?;
+            ensure!(
+                matches!(current.as_str(), "pending" | "claimed" | "review"),
+                "消息当前为 {current}"
+            );
+            let next = match op {
+                "claim" => "claimed",
+                "reply" => "done",
+                "decline" => "declined",
+                _ => "queued",
+            };
+            let answer = if op == "reply" {
+                Some(field(v, "answer")?)
+            } else {
+                v["answer"].as_str()
+            };
+            if op == "dispatch" {
+                let selected: Option<String> = tx.query_row(
+                    "SELECT target FROM boxes WHERE name=(SELECT box FROM messages WHERE id=?)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                let selected = target(&v["target"])?
+                    .or(selected)
+                    .context("请先选择 Orca 目标")?;
+                tx.execute(
+                    "UPDATE messages SET target=?,tracking=NULL,attempt=NULL WHERE id=?",
+                    params![selected, id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE messages SET status=?,answer=? WHERE id=?",
+                params![next, answer, id],
+            )?;
+        }
+        "pulse" => {
+            tx.execute(
+                "INSERT OR REPLACE INTO runtime SELECT 'worker',unixepoch() WHERE EXISTS(SELECT 1 FROM runtime WHERE key='instance')",
+                [],
+            )?;
+            let online: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime WHERE key='instance')
+                AND EXISTS(SELECT 1 FROM runtime WHERE key='alive' AND CAST(value AS INTEGER)>unixepoch()-6)", [], |r| r.get(0))?;
+            out = json!({"online":online});
+        }
+        "next" => {
+            // A single flight per target workspace also serializes shared bot/chat targets.
+            let work=rows(&tx,"SELECT id,body,target FROM messages m WHERE status='queued'
+              AND NOT EXISTS(SELECT 1 FROM messages active WHERE active.status IN ('starting','running','review')
+                AND COALESCE(json_extract(active.target,'$.workspace'),active.target)=COALESCE(json_extract(m.target,'$.workspace'),m.target))
+              ORDER BY rowid LIMIT 1",[])?;
+            if let Some(job) = work.first() {
+                let attempt = secret();
+                tx.execute(
+                    "UPDATE messages SET status='starting',attempt=? WHERE id=?",
+                    params![attempt, job["id"].as_str()],
+                )?;
+                out = job.clone();
+                out["attempt"] = json!(attempt);
+            }
+        }
+        "running" => {
+            // An Agent can finish before Orca returns its launch receipt.
+            ensure!(tx.execute("UPDATE messages SET tracking=?,status=CASE WHEN status='done' THEN status ELSE 'running' END
+                WHERE id=? AND attempt=? AND status IN ('starting','running','done')",
+                params![field(v,"tracking")?,id,field(v,"attempt")?])?==1,"任务已更新");
+        }
+        "finish" | "review" => {
+            let state = if op == "finish" { "done" } else { "review" };
+            ensure!(tx.execute("UPDATE messages SET status=?,answer=? WHERE id=? AND attempt=? AND status IN ('starting','running')",
+                params![state,field(v,"answer")?,id,field(v,"attempt")?])?==1,"任务已更新");
+        }
+        "recover" => {
+            tx.execute("UPDATE messages SET status='review',answer='启动回执待核对' WHERE status='starting'",[])?;
+        }
+        "inspect_run" => {
+            ensure!(tx.execute("UPDATE messages SET status='review',answer='主人已接手核对执行结果' WHERE id=? AND status='running'",[id])?==1,"任务当前不在执行中");
+        }
+        "prefer_share" => {
+            let ip: std::net::IpAddr = field(v, "ip")?.parse()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO runtime VALUES('shareDefault',?)",
+                [share_key(ip, v["protocol"] == "http")],
+            )?;
+        }
+        "unshare" => {
+            let ip: std::net::IpAddr = field(v, "ip")?.parse()?;
+            let key = share_key(ip, v["protocol"] == "http");
+            tx.execute(
+                "DELETE FROM runtime WHERE key IN (?,?)",
+                params![format!("bind:{key}"), format!("want:{key}")],
+            )?;
+            tx.execute(
+                "DELETE FROM runtime WHERE key='shareDefault' AND value=?",
+                [key],
+            )?;
+        }
+        "stop" => {
+            tx.execute("DELETE FROM runtime WHERE key='instance'", [])?;
+        }
+        op if op.starts_with("friend_") => out = crate::friends::admin(&tx, op, v)?,
+        _ => bail!("未知操作 {op}"),
+    }
+    tx.commit()?;
+    Ok(out)
+}
