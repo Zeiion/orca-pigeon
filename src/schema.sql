@@ -103,6 +103,27 @@ CREATE VIEW IF NOT EXISTS conversation_entries AS
     UNION ALL
     SELECT request_id, seq+1, author, body, created FROM request_turns;
 
+-- Keep only deduplication keys and quota charges after the owner clears history.
+CREATE TABLE IF NOT EXISTS cleared_requests (
+    box TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    idem TEXT NOT NULL,
+    charges INTEGER NOT NULL,
+    PRIMARY KEY (box,sender,idem)
+);
+
+CREATE TRIGGER IF NOT EXISTS restore_cleared_usage AFTER INSERT ON grants
+WHEN NEW.id GLOB 'ip:*' AND EXISTS (
+    SELECT 1 FROM cleared_requests WHERE box=NEW.box AND sender=NEW.id
+)
+BEGIN
+    UPDATE grants SET used=max(used,
+        (SELECT sum(charges) FROM cleared_requests WHERE box=NEW.box AND sender=NEW.id) +
+        (SELECT count(*) FROM messages m JOIN conversation_entries e ON e.request_id=m.id
+         WHERE m.box=NEW.box AND m.sender=NEW.id AND e.author='sender'))
+    WHERE box=NEW.box AND id=NEW.id;
+END;
+
 CREATE TRIGGER IF NOT EXISTS restore_thread_usage AFTER INSERT ON grants
 WHEN NEW.id GLOB 'ip:*' AND EXISTS (
     SELECT 1 FROM messages m JOIN request_turns t ON t.request_id=m.id

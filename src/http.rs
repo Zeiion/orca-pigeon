@@ -286,6 +286,13 @@ async fn submit(
         return Err(Error(403, "friend_required"));
     }
     let idem = hash(key);
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cleared_requests WHERE box=? AND sender=? AND idem=?)",
+        params![name, sender, idem],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error(410, "request_cleared"));
+    }
     if let Some((id, body, status)) = tx
         .query_row(
             "SELECT id,body,status FROM messages WHERE box=? AND sender=? AND idem=?",

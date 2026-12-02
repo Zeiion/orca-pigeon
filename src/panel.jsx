@@ -63,6 +63,10 @@ const shareIp = atom(''),
   shareProtocol = atom(''),
   existingInvite = atom(null)
 const sections = atom({})
+const dataScope = atom('mailbox'),
+  clearMode = atom(null),
+  exportedPath = atom(''),
+  cleared = atom(false)
 const settingsOpen = atom(false),
   addingFriend = atom(false),
   friendId = atom(''),
@@ -160,11 +164,14 @@ async function act(fn) {
   }
 }
 
-function chooseBox(name) {
-  set(mailbox, name)
+function resetMailboxViews() {
   set(before, null)
-  set(config, null)
   set(selected, '')
+  set(reply, '')
+  set(replyKey, '')
+  set(threadBefore, null)
+  set(expandedTurns, {})
+  set(override, null)
   set(source, null)
   set(share, null)
   set(sourcePage, 0)
@@ -177,6 +184,16 @@ function chooseBox(name) {
   resetFriendTopic()
   set(addingFriend, false)
   set(friendInvite, '')
+}
+
+function chooseBox(name) {
+  set(mailbox, name)
+  set(config, null)
+  set(dataScope, 'mailbox')
+  set(clearMode, null)
+  set(exportedPath, '')
+  set(cleared, false)
+  resetMailboxViews()
   const row = read(snapshot)?.boxes.find((b) => b.name === name)
   if (read(snapshot))
     patch(snapshot, { messages: [], grants: [], topics: [], chat: [], friends: [], thread: null })
@@ -217,14 +234,17 @@ function expiry(s) {
   return Math.floor(t / 1000)
 }
 
-function Section({ title, defaultOpen = false, children }) {
+function Section({ title, defaultOpen = false, onCollapse, children }) {
   const open = read(sections)[title] ?? defaultOpen
   return (
     <Stack gap="sm">
       <List label={msg(title)}>
         <ListItem
           icon={open ? 'expand' : 'next'}
-          onPress={() => patch(sections, { [title]: !open })}
+          onPress={() => {
+            patch(sections, { [title]: !open })
+            if (open) onCollapse?.()
+          }}
         >
           <Row justify="between" align="center" gap="sm">
             <SmallTitle>{msg(title)}</SmallTitle>
@@ -236,6 +256,123 @@ function Section({ title, defaultOpen = false, children }) {
       </List>
       {open && children}
     </Stack>
+  )
+}
+
+function MailboxData({ box }) {
+  const scope = read(dataScope),
+    mode = read(clearMode)
+  const scopeLabel = scope === 'all' ? msg('All mailboxes') : msg('Mailbox “{box}”', { box })
+  const data = { scope, box }
+  return (
+    <Section title="Data management" onCollapse={() => set(clearMode, null)}>
+      <Stack gap="sm">
+        <Select
+          label={msg('Data scope')}
+          value={scope}
+          disabled={read(busy)}
+          options={[
+            { value: 'mailbox', label: msg('Mailbox “{box}”', { box }) },
+            { value: 'all', label: msg('All mailboxes') },
+          ]}
+          onChange={(v) => {
+            set(dataScope, v)
+            set(clearMode, null)
+            set(exportedPath, '')
+            set(cleared, false)
+          }}
+        />
+        <Button
+          variant="outline"
+          icon="download"
+          disabled={read(busy)}
+          onPress={() =>
+            act(async () => {
+              const result = await request('export_data', data, 120000)
+              if (box === read(mailbox) && scope === read(dataScope)) set(exportedPath, result.path)
+            })
+          }
+        >
+          {msg('Export as JSON')}
+        </Button>
+        <Text muted size="xs">
+          {msg(
+            'Saves conversations, friends and access settings to Downloads. Invitation codes and credentials are excluded.',
+          )}
+        </Text>
+        {!!read(exportedPath) && (
+          <CodeView label={msg('Exported file')} code={read(exportedPath)} wrap />
+        )}
+        <Separator />
+        {mode ? (
+          <Callout tone="warning" title={msg('Clear data for {scope}?', { scope: scopeLabel })}>
+            <Text>
+              {msg(
+                mode === 'history'
+                  ? 'Delete messages, replies, topics, queued deliveries and receipts. Keep friends, invitations, permissions and used quotas.'
+                  : 'Delete all messages, topics, friends, invitations and access sources. Existing credentials and receipts will stop working.',
+              )}
+            </Text>
+            <Text muted size="xs">
+              {msg(
+                'Clearing is permanent on this device. Mailbox and receiving settings are kept. Agents already launched in Orca may continue.',
+              )}
+            </Text>
+            <Row wrap gap="sm">
+              <Button
+                tone="danger"
+                disabled={read(busy)}
+                onPress={() =>
+                  act(async () => {
+                    await request('clear_data', { ...data, mode }, 120000)
+                    if (box !== read(mailbox) || scope !== read(dataScope)) return
+                    resetMailboxViews()
+                    set(clearMode, null)
+                    set(cleared, true)
+                  })
+                }
+              >
+                {msg('Confirm clearing')}
+              </Button>
+              <Button variant="ghost" disabled={read(busy)} onPress={() => set(clearMode, null)}>
+                {msg('Cancel')}
+              </Button>
+            </Row>
+          </Callout>
+        ) : (
+          <Stack gap="xs">
+            <Row wrap gap="sm">
+              <Button
+                variant="outline"
+                disabled={read(busy)}
+                onPress={() => {
+                  set(cleared, false)
+                  set(clearMode, 'history')
+                }}
+              >
+                {msg('Clear history (keep friends)')}
+              </Button>
+              <Button
+                variant="outline"
+                tone="danger"
+                disabled={read(busy)}
+                onPress={() => {
+                  set(cleared, false)
+                  set(clearMode, 'everything')
+                }}
+              >
+                {msg('Clear all data (including friends)')}
+              </Button>
+            </Row>
+            {read(cleared) && (
+              <Text muted size="xs">
+                {msg('Cleared data for {scope}.', { scope: scopeLabel })}
+              </Text>
+            )}
+          </Stack>
+        )}
+      </Stack>
+    </Section>
   )
 }
 
@@ -376,6 +513,7 @@ function Settings({ s }) {
           </Button>
         </Stack>
       </Section>
+      <MailboxData box={box} />
     </Stack>
   )
 }
@@ -1472,6 +1610,10 @@ export default function Panel() {
               label={read(settingsOpen) ? msg('Close settings') : msg('Mailbox settings')}
               onPress={() => {
                 set(settingsOpen, !read(settingsOpen))
+                set(dataScope, 'mailbox')
+                set(exportedPath, '')
+                set(cleared, false)
+                set(clearMode, null)
                 if (s) set(error, '')
                 if (read(settingsOpen) && read(config)?.target)
                   void prepareRoute(read(config).target)

@@ -1,3 +1,4 @@
+mod data;
 mod friends;
 mod http;
 mod store;

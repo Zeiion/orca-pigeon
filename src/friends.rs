@@ -429,7 +429,7 @@ pub fn admin(tx: &Connection, op: &str, v: &Value) -> Result<Value> {
         "friend_due" => {
             let jobs = rows(
                 tx,
-                "SELECT c.seq,c.msg_key,c.request_id,c.body,f.origin,f.peer_box,f.out_token,d.topic,t.title FROM friend_chat c
+                "SELECT c.box,c.friend,c.seq,c.msg_key,c.request_id,c.body,f.origin,f.peer_box,f.out_token,d.topic,t.title FROM friend_chat c
                 JOIN friends f ON f.box=c.box AND f.id=c.friend
                 JOIN grants g ON g.box=f.box AND g.id=f.id
                 LEFT JOIN friend_chat_details d ON d.seq=c.seq
@@ -456,9 +456,9 @@ pub fn admin(tx: &Connection, op: &str, v: &Value) -> Result<Value> {
             let delay = v["delay"].as_i64().context("缺少重试间隔")?;
             let updated = tx.execute(
                 "UPDATE friend_chat SET status=?,request_id=coalesce(?,request_id),answer=coalesce(?,answer),error=?,
-                next_check=CASE WHEN ?<0 THEN -1 ELSE unixepoch()+? END WHERE seq=? AND incoming=0 AND next_check>=0",
+                next_check=CASE WHEN ?<0 THEN -1 ELSE unixepoch()+? END WHERE seq=? AND box=? AND friend=? AND msg_key=? AND incoming=0 AND next_check>=0",
                 params![status, v["request_id"].as_str(), v["answer"].as_str(), v["error"].as_str(),
-                    delay, delay, v["seq"].as_i64()],
+                    delay, delay, v["seq"].as_i64(), field(v,"box")?,field(v,"friend")?,field(v,"msg_key")?],
             )?;
             if updated == 1
                 && let Some(created) = v["answer_created"].as_i64().filter(|n| *n > 0)

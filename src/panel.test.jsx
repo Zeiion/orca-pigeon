@@ -479,6 +479,55 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
   }
 })
 
+test('export data and confirm the intended scope before clearing history or friends', async () => {
+  const calls = []
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'snapshot')
+          return {
+            boxes: [{ name: 'inbox' }, { name: 'work' }],
+            grants: [],
+            friends: [],
+            messages: [],
+            interfaces: [],
+            service: { online: false },
+          }
+        calls.push({ op, ...data })
+        if (op === 'export_data') return { path: '/tmp/Downloads/Pigeon.json' }
+        assert.equal(op, 'clear_data')
+        return {}
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: 'Mailbox settings' })
+    await view.press({ type: 'ListItem', text: /Data management\s*Collapsed/ })
+    await view.press({ text: 'Export as JSON' })
+    assert.equal(calls[0]?.op, 'export_data')
+    assert.equal(view.find({ label: 'Exported file' }).props.code, '/tmp/Downloads/Pigeon.json')
+    await view.press({ text: 'Clear all data (including friends)' })
+    await view.press({ text: 'Cancel' })
+    assert.equal(calls.length, 1)
+    await view.press({ text: 'Clear history (keep friends)' })
+    await view.press({ text: 'Confirm clearing' })
+    await view.select({ label: 'Data scope' }, 'all')
+    await view.press({ text: 'Clear all data (including friends)' })
+    assert.ok(view.find({ type: 'Callout' }).props.title.includes('All mailboxes'))
+    await view.press({ text: 'Confirm clearing' })
+    assert.deepEqual(calls, [
+      { op: 'export_data', scope: 'mailbox', box: 'inbox' },
+      { op: 'clear_data', scope: 'mailbox', box: 'inbox', mode: 'history' },
+      { op: 'clear_data', scope: 'all', box: 'inbox', mode: 'everything' },
+    ])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
 test('manage sent invitations from Friends after reopening the panel', async () => {
   const endpoint = { ip: '10.0.0.4', origin: 'http://10.0.0.4:9469', protocol: 'http' }
   const grants = [

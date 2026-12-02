@@ -2,8 +2,8 @@ import { atom, read, set, plugin, Stack, Row, Text, IconButton, Spinner } from '
 import { LabeledInput as Input, LabeledSelect as Select } from './fields'
 import { errorText, msg } from './i18n'
 
-export const request = (op, data = {}) =>
-  plugin.request('pigeon', { op, data }, { timeoutMs: 60000 })
+export const request = (op, data = {}, timeoutMs = 60000) =>
+  plugin.request('pigeon', { op, data }, { timeoutMs })
 const directory = atom(null)
 const conversations = atom({})
 const search = atom('')

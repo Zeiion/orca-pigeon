@@ -119,11 +119,15 @@ fn save_invitation_link(
 
 pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     use rusqlite::TransactionBehavior::Immediate;
+    if op == "export_data" {
+        return crate::data::export(db, v);
+    }
     let tx = db.transaction_with_behavior(Immediate)?;
     let name = v["box"].as_str().unwrap_or("inbox");
     let id = v["id"].as_str().unwrap_or("");
     let mut out = json!({});
     match op {
+        "clear_data" => crate::data::clear(&tx, v)?,
         "snapshot" => {
             let messages = if v["byActivity"] == true {
                 let cursor = &v["activityBefore"];

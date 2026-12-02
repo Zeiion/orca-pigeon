@@ -10,12 +10,12 @@ import { receiverPath as pigeon, receiverSetup, startReceiverSetup } from './rec
 const orcaCli = process.env.ORCA_CLI_COMMAND || '/usr/local/bin/orca'
 let timer, tick, friendTick, stopped, sender
 
-function command(exe, args, input) {
+function command(exe, args, input, timeout = 30000) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       exe,
       args,
-      { timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      { timeout, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         let result
         try {
@@ -281,6 +281,7 @@ async function targets(host) {
 export default async function activate(api) {
   stopped = false
   let recovered = false
+  let clearing = false
   let lastStatus
   let language = await api.storage.get('language')
   let listener = await api.storage.get('listener')
@@ -313,7 +314,7 @@ export default async function activate(api) {
   async function poll() {
     if (stopped || receiverSetup().state !== 'ready') return
     const s = await admin('pulse')
-    if (s.online && !friendTick && !stopped)
+    if (s.online && !friendTick && !stopped && !clearing)
       friendTick = deliverFriends(admin)
         .catch((e) => api.log(e.message))
         .finally(() => {
@@ -333,7 +334,7 @@ export default async function activate(api) {
       })
       lastStatus = tooltip
     }
-    if (!tick && !stopped)
+    if (!tick && !stopped && !clearing)
       tick = cycle()
         .catch((e) => api.log(e.message))
         .finally(() => {
@@ -402,6 +403,18 @@ export default async function activate(api) {
         await delay(1100)
         return {}
       })
+    }
+    if (op === 'export_data')
+      return command(pigeon, ['export_data'], JSON.stringify(data), 0)
+    if (op === 'clear_data') {
+      if (clearing) throw Error('正在清空数据')
+      clearing = true
+      try {
+        await Promise.all([tick, friendTick])
+        return await admin(op, data)
+      } finally {
+        clearing = false
+      }
     }
     if (op === 'snapshot') {
       const snap = await admin('snapshot', data)

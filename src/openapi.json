@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pigeon Inbox API",
-    "version": "0.0.6",
+    "version": "0.0.7",
     "description": "Send requests, read the first answer and continue the conversation under the same request ID. Ordinary clients can exchange an invite for a bearer token. Paired inboxes use a stable friend identity and can group requests into titled topics with separate histories. Each owner sets the incoming quota and routing policy for that friend across all topics. The service fills in servers with the address used to read this document."
   },
   "servers": [{ "url": "/" }],
@@ -187,6 +187,7 @@
           "413": { "$ref": "#/components/responses/TooLarge" },
           "415": { "$ref": "#/components/responses/MediaType" },
           "422": { "$ref": "#/components/responses/InvalidJsonFields" },
+          "410": { "$ref": "#/components/responses/ApiError", "description": "request_cleared: the owner cleared this submission. Retrying it will not dispatch it again." },
           "429": { "$ref": "#/components/responses/ApiError", "description": "quota_exhausted (sender's lifetime quota reached) or inbox_full (256 messages still open in this inbox)" },
           "503": { "$ref": "#/components/responses/StorageUnavailable" }
         }

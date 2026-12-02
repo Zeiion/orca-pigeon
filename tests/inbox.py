@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import uuid
 from conversations import check_conversations
+from mailbox_data import check_mailbox_data
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -30,7 +31,7 @@ def check_initial_schema(home):
     with sqlite3.connect(os.path.join(home, "inbox.sqlite3")) as database:
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert tables == {"boxes", "grants", "source_routes", "invitation_links", "messages", "runtime", "friends", "friend_chat",
+        assert tables == {"boxes", "grants", "source_routes", "invitation_links", "cleared_requests", "messages", "runtime", "friends", "friend_chat",
                           "request_turns", "friend_topics", "friend_chat_details", "unread_messages"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
@@ -251,7 +252,7 @@ def check_sender_routes(owner, http, host):
 
 def exercise(home):
     binary = os.environ["PIGEON_BIN"]
-    env = dict(os.environ, PIGEON_HOME=home)
+    env = dict(os.environ, PIGEON_HOME=home, HOME=home)
 
     def owner(action, **data):
         result = json.loads(
@@ -417,6 +418,7 @@ def exercise(home):
             "pending"
         ) == 1
         check_sender_routes(owner, http, host)
+        check_mailbox_data(owner, http, home, endpoint["origin"])
         owner("stop")
         assert daemon.wait(timeout=5) == 0
     finally:

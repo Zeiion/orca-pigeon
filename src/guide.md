@@ -119,6 +119,7 @@ curl -sS "{{origin}}/v1/requests/$ID/messages" \
 | 401 | `credential_required`、`invalid_authorization` | 按接口填写 Authorization |
 | 403 | `invalid_or_redeemed_invite`、`invitation_required`、`invalid_credential`、`access_revoked`、`friend_required`、`guest_write_denied` | 检查邀请和凭证。具名议题需要已配对的好友身份。访客追加消息时需从原 IP 发送，且信箱仍开放访客投递 |
 | 404 | `unknown_inbox`、`unknown_receipt` | 核对信箱名；查询回执时核对 ID 和原凭证 |
+| 410 | `request_cleared` | 主人已清空这次投递，请停止重试原请求 |
 | 409 | `key_reused_with_different_body`、`already_paired`、`conversation_closed` | 重试须保持原正文和议题。新好友需要单独的邀请。已婉拒的请求只读 |
 | 413 / 415 / 422 | 请求体超限 / Content-Type 不符 / JSON 字段或类型不符 | 修正请求再发 |
 | 429 | `quota_exhausted` 或 `inbox_full` | 前者联系主人调整额度；后者等信箱有空位后重试 |

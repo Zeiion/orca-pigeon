@@ -8,6 +8,29 @@ export const languages = [
 ]
 
 const chinese = {
+  'Data management': '数据管理',
+  'Data scope': '操作范围',
+  'Mailbox “{box}”': '信箱「{box}」',
+  'All mailboxes': '全部信箱',
+  'Export as JSON': '一键导出 JSON',
+  'Exported file': '已导出到',
+  'Saves conversations, friends and access settings to Downloads. Invitation codes and credentials are excluded.':
+    '将完整会话、好友和访问设置保存到「下载」文件夹。导出文件不含邀请码和访问凭证。',
+  'Clear history (keep friends)': '清空记录（保留好友）',
+  'Clear all data (including friends)': '清空全部数据（含好友）',
+  'Clear data for {scope}?': '确认清空{scope}的数据？',
+  'Delete messages, replies, topics, queued deliveries and receipts. Keep friends, invitations, permissions and used quotas.':
+    '删除消息、回复、议题、待投递消息和回执。保留好友、邀请、权限和已用额度。',
+  'Delete all messages, topics, friends, invitations and access sources. Existing credentials and receipts will stop working.':
+    '删除全部消息、议题、好友、邀请和访问来源。已签发的凭证和回执随即失效。',
+  'Clearing is permanent on this device. Mailbox and receiving settings are kept. Agents already launched in Orca may continue.':
+    '本机清空后无法撤销。信箱与收件服务设置会保留，Orca 中已启动的 Agent 可能继续运行。',
+  'Confirm clearing': '确认清空',
+  'Cleared data for {scope}.': '已清空{scope}的所选数据。',
+  'A clear operation is already in progress.': '正在清空数据',
+  'Unknown data scope.': '未知数据范围',
+  'Unknown clear mode.': '未知清空方式',
+  'The recipient cleared this request.': '收件人已清空这条请求。',
   '{count} unread': '{count} 条未读',
   'Awaiting your reply': '待你回复',
   'Topics': '议题',
@@ -361,6 +384,7 @@ const serverErrors = {
   inbox_full: 'The inbox is full.',
   credential_required: 'A credential is required.',
   unknown_receipt: 'Receipt not found.',
+  request_cleared: 'The recipient cleared this request.',
   internal_error: 'Internal service error.',
 }
 const englishByChinese = new Map(Object.entries(chinese).map(([en, zh]) => [zh, en]))

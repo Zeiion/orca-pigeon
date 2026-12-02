@@ -57,7 +57,7 @@ def read_response(process):
 class Peer:
     def __init__(self, stack, root, box, address):
         self.box = box
-        self.env = dict(os.environ, PIGEON_HOME=str(root / box))
+        self.env = dict(os.environ, PIGEON_HOME=str(root / box), HOME=str(root / box))
         self.env.pop("PIGEON_CERT", None)
         self.env.pop("PIGEON_KEY", None)
         receiver = stack.enter_context(subprocess.Popen(
@@ -188,6 +188,12 @@ def check_paired_route(root):
         [request] = messages
         assert request["sender"] == invite["id"] and json.loads(request["target"]) == target
         assert request["status"] in ("queued", "starting", "review")
+        file = Path(alice.call("export_data", scope="mailbox")["path"])
+        assert file.parent == root / "alice" / "Downloads"
+        assert json.loads(file.read_text())["requests"][0]["id"] == request["id"]
+        alice.call("clear_data", scope="mailbox", mode="history")
+        cleared = alice.call("snapshot")
+        assert not cleared["messages"] and [p["id"] for p in cleared["friends"]] == [invite["id"]]
 
 
 def check_topics(root):

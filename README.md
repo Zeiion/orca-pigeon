@@ -56,6 +56,12 @@ In **Invitations and access**, create an invite or add a source IP, search by no
 
 Deleting an invite source revokes its code and credential and preserves old inbox messages. Removing an IP override restores the inbox's guest policy for that IP, with earlier usage counted. Block the IP to keep rejecting it.
 
+## Export or clear local mailbox data
+
+Open **Mailbox settings → Data management** and select the current mailbox or all mailboxes. **Export as JSON** writes a private file to your Downloads folder with the full inbox and friend conversation history, topics, friends, source permissions, usage and mailbox settings. The export omits authentication credentials and invitation links. It is a readable archive.
+
+**Clear history (keep friends)** removes local conversations, replies, topics, pending deliveries, unread counts and receipts. Friend connections, invitations, access policies and usage counters remain available. **Clear all data (including friends)** also removes those connections and authorizations. Both actions require confirmation and preserve mailbox and listener settings. Clearing affects this device. Other participants may retain their copies and previously launched Orca agents may continue running.
+
 ## Dispatch and recovery
 
 Pigeon records the message, quota charge and dispatch target in one SQLite transaction. It records each start attempt before calling Orca and serializes dispatches to the same workspace. A running agent can use the local `pigeon answer` command to publish its answer to the sender. If a dispatch outcome is uncertain, the owner can inspect it in Orca, reply manually or dispatch it again. Orca's own approval rules apply.

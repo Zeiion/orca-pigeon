@@ -119,6 +119,7 @@ Application errors return JSON such as `{"error":"quota_exhausted"}`. Invalid JS
 | 401 | `credential_required`, `invalid_authorization` | Supply the Authorization value for the operation. |
 | 403 | `invalid_or_redeemed_invite`, `invitation_required`, `invalid_credential`, `access_revoked`, `friend_required`, `guest_write_denied` | Check the inbox, invite or credential. Named topics require a paired friend. Guest follow-ups need the original source IP and enabled guest delivery. |
 | 404 | `unknown_inbox`, `unknown_receipt` | Check the inbox name or the message ID and original credential. |
+| 410 | `request_cleared` | The owner cleared the original request. Stop retrying that submission. |
 | 409 | `key_reused_with_different_body`, `already_paired`, `conversation_closed` | Keep the original body and topic on retry. For a different friend, ask for a separate invite. Declined requests are read-only. |
 | 413 / 415 / 422 | Body too large / wrong media type / incompatible JSON fields | Correct the request. |
 | 429 | `quota_exhausted`, `inbox_full` | Ask the owner to adjust your quota, or retry once the inbox has space. |

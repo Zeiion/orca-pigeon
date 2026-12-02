@@ -156,7 +156,7 @@ export async function deliverFriends(admin) {
           delay: retry ? 15 : -1,
         }
       }
-      await admin('friend_result', { seq: job.seq, ...update })
+      await admin('friend_result', { box: job.box, friend: job.friend, msg_key: job.msg_key, seq: job.seq, ...update })
     }),
   )
 }
