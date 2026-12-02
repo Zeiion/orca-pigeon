@@ -40,6 +40,60 @@ CREATE TABLE IF NOT EXISTS runtime (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS request_turns (
+    seq INTEGER PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    author TEXT NOT NULL CHECK (author IN ('sender','owner')),
+    body TEXT NOT NULL,
+    idem TEXT NOT NULL,
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE (request_id, author, idem)
+);
+CREATE INDEX IF NOT EXISTS request_turn_history ON request_turns(request_id, seq+1);
+
+CREATE TRIGGER IF NOT EXISTS record_first_answer AFTER UPDATE OF status ON messages
+WHEN NEW.status IN ('done','declined') AND OLD.status NOT IN ('done','declined')
+     AND length(NEW.answer)>0
+BEGIN
+    INSERT INTO request_turns(request_id,author,body,idem)
+    VALUES(NEW.id,'owner',NEW.answer,'initial-answer');
+END;
+
+-- Older receivers stored the first answer without a timestamp. Reserve positions
+-- 0 and 1 for the opening message and an existing undated answer.
+CREATE VIEW IF NOT EXISTS conversation_entries AS
+    SELECT id AS request_id, 0 AS seq, 'sender' AS author, body, created FROM messages
+    UNION ALL
+    SELECT id, 1, 'owner', answer, NULL FROM messages m
+    WHERE status IN ('done','declined') AND length(answer)>0 AND NOT EXISTS (
+        SELECT 1 FROM request_turns t WHERE t.request_id=m.id AND t.author='owner' AND t.idem='initial-answer'
+    )
+    UNION ALL
+    SELECT request_id, seq+1, author, body, created FROM request_turns;
+
+CREATE TRIGGER IF NOT EXISTS restore_thread_usage AFTER INSERT ON grants
+WHEN NEW.id GLOB 'ip:*' AND EXISTS (
+    SELECT 1 FROM messages m JOIN request_turns t ON t.request_id=m.id
+    WHERE m.box=NEW.box AND m.sender=NEW.id AND t.author='sender'
+)
+BEGIN
+    UPDATE grants SET used=max(used, (
+        SELECT count(*) FROM messages m JOIN conversation_entries e ON e.request_id=m.id
+        WHERE m.box=NEW.box AND m.sender=NEW.id AND e.author='sender'
+    )) WHERE box=NEW.box AND id=NEW.id;
+END;
+
+CREATE VIEW IF NOT EXISTS inbox_conversations AS
+    SELECT m.rowid AS seq,m.id,m.box,m.sender,g.note,m.body,m.status,m.target,m.tracking,m.answer,m.created,
+        (SELECT count(*) FROM conversation_entries WHERE request_id=m.id) AS turn_count,
+        (SELECT substr(body,1,120) FROM conversation_entries WHERE request_id=m.id ORDER BY seq DESC LIMIT 1) AS preview,
+        (SELECT author FROM conversation_entries WHERE request_id=m.id ORDER BY seq DESC LIMIT 1) AS last_author,
+        (SELECT created FROM conversation_entries WHERE request_id=m.id ORDER BY seq DESC LIMIT 1) AS last_time,
+        (SELECT t.title FROM friend_chat c JOIN friend_chat_details d ON d.seq=c.seq
+         JOIN friend_topics t ON t.box=c.box AND t.friend=c.friend AND t.id=d.topic
+         WHERE c.box=m.box AND c.friend=m.sender AND c.incoming=1 AND c.msg_key=m.id) AS topic_title
+    FROM messages m LEFT JOIN grants g ON g.box=m.box AND g.id=m.sender;
+
 CREATE TABLE IF NOT EXISTS friends (
     box TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -96,3 +150,50 @@ BEGIN
 END;
 
 INSERT INTO boxes (name, guests) VALUES ('inbox', 1) ON CONFLICT (name) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS friend_topics (
+    box TEXT NOT NULL,
+    friend TEXT NOT NULL,
+    id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (box, friend, id)
+);
+
+CREATE TABLE IF NOT EXISTS friend_chat_details (
+    seq INTEGER PRIMARY KEY,
+    topic TEXT NOT NULL DEFAULT 'general',
+    answer_created INTEGER
+);
+
+CREATE VIEW IF NOT EXISTS friend_topic_entries AS
+    SELECT c.box, c.friend, c.seq, coalesce(d.topic,'general') AS topic,
+        c.incoming, c.msg_key, c.request_id, c.body, c.created, c.error,
+        CASE WHEN m.id IS NULL THEN c.status ELSE m.status END AS status,
+        CASE WHEN NOT c.incoming THEN c.answer
+             WHEN m.status IN ('done','declined') THEN m.answer END AS answer,
+        CASE WHEN c.incoming THEN t.created ELSE d.answer_created END AS answer_created
+    FROM friend_chat c
+    LEFT JOIN friend_chat_details d ON d.seq=c.seq
+    LEFT JOIN messages m ON c.incoming AND m.id=c.request_id
+    LEFT JOIN request_turns t ON t.request_id=m.id AND t.author='owner' AND t.idem='initial-answer';
+
+-- A sender can also continue an incoming request through the public conversation endpoint.
+-- Its opening message and the owner's replies already have chat entries of their own.
+CREATE TRIGGER IF NOT EXISTS friend_sender_followup AFTER INSERT ON request_turns
+WHEN NEW.author='sender'
+BEGIN
+    INSERT INTO friend_chat(box,friend,incoming,msg_key,body,status,created,next_check)
+    SELECT c.box,c.friend,1,'turn:' || NEW.seq,NEW.body,'done',NEW.created,-1
+    FROM messages m JOIN friend_chat c ON c.box=m.box AND c.friend=m.sender
+        AND c.incoming=1 AND c.msg_key=m.id
+    JOIN friends f ON f.box=c.box AND f.id=c.friend
+    WHERE m.id=NEW.request_id;
+    INSERT INTO friend_chat_details(seq,topic)
+    SELECT appended.seq,d.topic
+    FROM messages m JOIN friend_chat c ON c.box=m.box AND c.friend=m.sender
+        AND c.incoming=1 AND c.msg_key=m.id
+    JOIN friend_chat_details d ON d.seq=c.seq
+    JOIN friend_chat appended ON appended.box=c.box AND appended.friend=c.friend
+        AND appended.incoming=1 AND appended.msg_key='turn:' || NEW.seq
+    WHERE m.id=NEW.request_id;
+END;

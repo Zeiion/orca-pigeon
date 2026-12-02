@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pigeon Inbox API",
-    "version": "0.0.2",
-    "description": "Send messages and read their receipts. An ordinary client can exchange an invite for a bearer token. Two Pigeon inboxes can use the same kind of invite to pair for two-way messaging. Each inbox owner sets their own incoming quotas and dispatch policy. The service fills in servers with the address used to read this document."
+    "version": "0.0.3",
+    "description": "Send requests, read the first answer and continue the conversation under the same request ID. Ordinary clients can exchange an invite for a bearer token. Paired inboxes use a stable friend identity and can group requests into titled topics with separate histories. Each owner sets the incoming quota and routing policy for that friend across all topics. The service fills in servers with the address used to read this document."
   },
   "servers": [{ "url": "/" }],
   "paths": {
@@ -138,15 +138,27 @@
       "post": {
         "operationId": "submitRequest",
         "summary": "Submit a message",
-        "description": "Guests use the inbox's per-IP policy. Invited clients send a bearer token. Retries are deduplicated per inbox and sender. The sender supplies the body and the owner chooses how to handle it.",
+        "description": "Guest quotas are shared by source IP. Each guest request has its own receipt credential. Invited clients use a bearer token. Paired friends from the same IP retain separate identities. To select a named topic, a paired client sends both X-Pigeon headers. Omitting both selects General for a paired friend or creates an ordinary request for another sender. Older inboxes ignore these headers and accept the message in their original chat. The owner chooses how to handle incoming requests.",
         "security": [{ "accessToken": [] }, {}],
         "parameters": [
           { "$ref": "#/components/parameters/InboxName" },
           {
             "name": "Idempotency-Key", "in": "header", "required": true,
-            "description": "Generate a random UUID v4 per message. Retry with the same key, identity and body. Guests also use the key to read this message's receipt.",
+            "description": "Generate a random UUID v4 per new request. Retry with the same key, identity, body and topic. Guests use this key as the receipt credential for this request only.",
             "schema": { "type": "string", "format": "uuid" },
             "example": "10000000-0000-4000-8000-000000000001"
+          },
+          {
+            "name": "X-Pigeon-Topic", "in": "header", "required": false,
+            "description": "Stable topic ID scoped to the paired friend in this inbox. Send it together with X-Pigeon-Subject on each initial request belonging to this named topic.",
+            "schema": { "$ref": "#/components/schemas/OpaqueId" },
+            "example": "10000000000040008000000000000002"
+          },
+          {
+            "name": "X-Pigeon-Subject", "in": "header", "required": false,
+            "description": "Percent-encoded UTF-8 topic title, sent together with X-Pigeon-Topic. Its decoded value must fit in 1–120 UTF-8 bytes, contain a non-whitespace character and have no control characters.",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 360, "pattern": "^(?:[ -$&-~]|%[0-9A-Fa-f]{2})+$" },
+            "example": "Design%20review"
           }
         ],
         "requestBody": {
@@ -160,18 +172,18 @@
           "202": { "description": "Accepted, initially pending or queued", "content": { "application/json": { "schema": {
             "allOf": [{ "$ref": "#/components/schemas/Submission" }, { "properties": { "status": { "enum": ["pending", "queued"] } } }]
           } } } },
-          "200": { "description": "Retry with the same key and body. Returns the original ID and current status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Submission" } } } },
+          "200": { "description": "Retry with the same key, sender, body and topic. Returns the original request ID and current status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Submission" } } } },
           "400": {
-            "description": "use_random_uuid_v4_idempotency_key or invalid_body. Malformed JSON produces plain text.",
+            "description": "use_random_uuid_v4_idempotency_key, invalid_body or invalid_topic (only one topic header, invalid ID, encoding or title). Malformed JSON produces plain text.",
             "content": {
               "application/json": { "schema": { "$ref": "#/components/schemas/Error" } },
               "text/plain": { "schema": { "type": "string" } }
             }
           },
           "401": { "$ref": "#/components/responses/ApiError", "description": "invalid_authorization. Supply a bearer credential." },
-          "403": { "$ref": "#/components/responses/ApiError", "description": "invitation_required, invalid_credential or access_revoked" },
+          "403": { "$ref": "#/components/responses/ApiError", "description": "invitation_required, invalid_credential, access_revoked or friend_required (named topic requires a paired friend)" },
           "404": { "$ref": "#/components/responses/UnknownInbox" },
-          "409": { "$ref": "#/components/responses/ApiError", "description": "key_reused_with_different_body. This key was used for a different message." },
+          "409": { "$ref": "#/components/responses/ApiError", "description": "key_reused_with_different_body. This key was used with a different body or topic." },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "415": { "$ref": "#/components/responses/MediaType" },
           "422": { "$ref": "#/components/responses/InvalidJsonFields" },
@@ -183,20 +195,63 @@
     "/v1/requests/{id}": {
       "get": {
         "operationId": "getReceipt",
-        "summary": "Read the state and answer of a message you sent",
+        "summary": "Read the initial request's state and first answer",
         "security": [{ "accessToken": [] }, { "guestReceipt": [] }],
         "parameters": [{
           "name": "id", "in": "path", "required": true, "description": "The id from the submission response", "schema": { "$ref": "#/components/schemas/OpaqueId" }
         }],
         "responses": {
-          "200": { "description": "Receipt. done and declined are terminal states.", "content": { "application/json": { "schema": {
+          "200": { "description": "A done receipt retains the first answer. Read subsequent replies from GET /v1/requests/{id}/messages. A declined request is read-only.", "content": { "application/json": { "schema": {
             "allOf": [{ "$ref": "#/components/schemas/Submission" }, {
-              "type": "object", "required": ["answer"], "properties": { "answer": { "type": ["string", "null"], "description": "Answer or decline reason in a terminal state, otherwise null." } }
+              "type": "object", "required": ["answer"], "properties": {
+                "answer": { "type": ["string", "null"], "description": "First answer at done, optional reason at declined, otherwise null." },
+                "answeredAt": { "type": "integer", "description": "Unix timestamp in seconds of the first owner reply, included when recorded." }
+              }
             }]
           } } } },
           "401": { "$ref": "#/components/responses/ApiError", "description": "credential_required or invalid_authorization" },
           "404": { "$ref": "#/components/responses/ApiError", "description": "unknown_receipt. Unknown ID, incorrect credential or revoked access." },
           "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      }
+    },
+    "/v1/requests/{id}/messages": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/OpaqueId" } }],
+      "get": {
+        "operationId": "readConversation",
+        "summary": "Read up to 50 messages in chronological order",
+        "security": [{ "accessToken": [] }, { "guestReceipt": [] }],
+        "parameters": [{ "name": "after", "in": "query", "description": "Exclusive sequence cursor within this request. Poll from next, including at done. At declined, read the remaining pages, then stop.", "schema": { "type": "integer", "minimum": -1, "default": -1 } }],
+        "responses": {
+          "200": { "description": "Read the next page immediately while hasMore is true.", "content": { "application/json": { "schema": {
+            "type": "object", "required": ["id", "status", "messages", "next", "hasMore"], "properties": {
+              "id": { "$ref": "#/components/schemas/OpaqueId" }, "status": { "$ref": "#/components/schemas/Submission/properties/status" },
+              "messages": { "type": "array", "maxItems": 50, "items": { "type": "object", "required": ["seq", "author", "body", "created"], "properties": {
+                "seq": { "type": "integer", "minimum": 0 }, "author": { "enum": ["owner", "sender"] }, "body": { "type": "string" },
+                "created": { "type": ["integer", "null"], "description": "Unix seconds, or null for an older reply without a recorded time." }
+              } } }, "next": { "type": "integer", "minimum": -1, "description": "Last returned sequence, or the supplied cursor for an empty page." }, "hasMore": { "type": "boolean", "description": "More entries are already available after next." }
+            }
+          } } } },
+          "400": { "description": "Invalid cursor" }, "401": { "$ref": "#/components/responses/ApiError" },
+          "404": { "$ref": "#/components/responses/ApiError" }, "503": { "$ref": "#/components/responses/StorageUnavailable" }
+        }
+      },
+      "post": {
+        "operationId": "appendConversationMessage",
+        "summary": "Append one sender message under the original receipt",
+        "description": "Each new sender message consumes one quota unit and keeps the original request ID. Use the original receipt credential and a fresh message key, including at done. Guest writes require enabled guest delivery and the original source IP. A declined request is closed. Follow-ups do not dispatch a new agent task.",
+        "security": [{ "accessToken": [] }, { "guestReceipt": [] }],
+        "parameters": [{ "name": "Idempotency-Key", "in": "header", "required": true, "description": "New random UUID v4 per message; reuse that key when retrying it.", "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["body"], "additionalProperties": false, "properties": { "body": { "type": "string", "minLength": 1, "maxLength": 16384, "description": "At most 16,384 UTF-8 bytes; must contain non-whitespace." } }
+        } } } },
+        "responses": {
+          "201": { "$ref": "#/components/responses/ConversationWrite" }, "200": { "$ref": "#/components/responses/ConversationWrite" },
+          "400": { "description": "Invalid key or body" }, "401": { "$ref": "#/components/responses/ApiError" },
+          "403": { "$ref": "#/components/responses/ApiError", "description": "guest_write_denied. Guest delivery is disabled or the source IP changed." }, "404": { "$ref": "#/components/responses/ApiError" },
+          "409": { "$ref": "#/components/responses/ApiError", "description": "conversation_closed or key_reused_with_different_body" }, "429": { "$ref": "#/components/responses/ApiError", "description": "quota_exhausted" },
+          "413": { "$ref": "#/components/responses/TooLarge" }, "415": { "$ref": "#/components/responses/MediaType" },
+          "422": { "$ref": "#/components/responses/InvalidJsonFields" }, "503": { "$ref": "#/components/responses/StorageUnavailable" }
         }
       }
     }
@@ -216,12 +271,14 @@
         "type": "object", "required": ["id", "status"],
         "properties": {
           "id": { "$ref": "#/components/schemas/OpaqueId" },
+          "conversationUrl": { "type": "string", "format": "uri", "description": "Returned by inbox submission and its idempotent replays. Use the original receipt credential to read or append at this address." },
           "status": { "type": "string", "enum": ["pending", "claimed", "queued", "starting", "running", "review", "done", "declined"] }
         }
       },
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } }
     },
     "responses": {
+      "ConversationWrite": { "description": "New or previously accepted message with its stable sequence.", "content": { "application/json": { "schema": { "type": "object", "required": ["id","seq"], "properties": { "id": { "$ref": "#/components/schemas/OpaqueId" }, "seq": { "type": "integer" } } } } } },
       "ApiError": { "description": "Pigeon API error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "InvalidInvite": { "description": "The invite is unknown, already used, expired or revoked.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "invalid_or_redeemed_invite" } } } },
       "UnknownInbox": { "$ref": "#/components/responses/ApiError", "description": "unknown_inbox. This inbox does not exist." },

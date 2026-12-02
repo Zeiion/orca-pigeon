@@ -99,23 +99,80 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     let mut out = json!({});
     match op {
         "snapshot" => {
+            let messages = if v["byActivity"] == true {
+                let cursor = &v["activityBefore"];
+                rows(
+                    &tx,
+                    "SELECT * FROM inbox_conversations WHERE box=?
+                    AND (coalesce(last_time,created),seq)<(?,?)
+                    ORDER BY coalesce(last_time,created) DESC,seq DESC LIMIT 20",
+                    params![
+                        name,
+                        cursor["time"].as_i64().unwrap_or(i64::MAX),
+                        cursor["seq"].as_i64().unwrap_or(i64::MAX)
+                    ],
+                )?
+            } else {
+                rows(
+                    &tx,
+                    "SELECT * FROM inbox_conversations WHERE box=? AND seq<? ORDER BY seq DESC LIMIT 20",
+                    params![name, v["before"].as_i64().unwrap_or(i64::MAX)],
+                )?
+            };
             out = json!({
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
                 "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
-                "messages":rows(&tx,"SELECT m.rowid AS seq,m.id,m.box,m.sender,g.note,m.body,m.status,m.target,m.tracking,m.answer,m.created FROM messages m LEFT JOIN grants g ON g.box=m.box AND g.id=m.sender WHERE m.box=? AND m.rowid<? ORDER BY m.rowid DESC LIMIT 20",params![name,v["before"].as_i64().unwrap_or(i64::MAX)])?,
+                "messages":messages,
                 "service":rows(&tx,"SELECT key,value FROM runtime",[])?,
                 "friends":rows(&tx,"SELECT f.id,coalesce(nullif(g.note,''),f.name) AS name,g.blocked,g.expires,
                     (SELECT body FROM friend_chat WHERE box=f.box AND friend=f.id ORDER BY seq DESC LIMIT 1) AS last_body
                     FROM friends f JOIN grants g ON g.box=f.box AND g.id=f.id WHERE f.box=? AND f.out_token IS NOT NULL
                     ORDER BY coalesce((SELECT max(seq) FROM friend_chat WHERE box=f.box AND friend=f.id),0) DESC,f.name",[name])?,
             });
+            if let Some(request_id) = v["thread"].as_str() {
+                let selected = rows(
+                    &tx,
+                    "SELECT * FROM inbox_conversations WHERE box=? AND id=?",
+                    params![name, request_id],
+                )?;
+                if let Some(message) = selected.first() {
+                    let mut entries = rows(
+                        &tx,
+                        "SELECT seq,author,body,created FROM conversation_entries
+                        WHERE request_id=? AND seq<? ORDER BY seq DESC LIMIT 9",
+                        params![request_id, v["threadBefore"].as_i64().unwrap_or(i64::MAX)],
+                    )?;
+                    let older = entries.len() > 8;
+                    entries.truncate(8);
+                    entries.reverse();
+                    out["thread"] = json!({"message":message,"entries":entries,"hasOlder":older});
+                }
+            }
             if let Some(friend) = v["friend"].as_str() {
-                out["chat"] = json!(rows(&tx,"SELECT c.seq,c.incoming,c.body,c.created,c.error,
-                    CASE WHEN c.incoming THEN m.status ELSE c.status END AS status,
+                out["topics"] = json!(crate::friends::topics(&tx, name, friend)?);
+                out["chatFriend"] = json!(friend);
+                out["chatTopic"] = v["topic"].clone();
+                if let Some(topic) = v["topic"].as_str() {
+                    let mut chat = crate::friends::topic_chat(
+                        &tx,
+                        name,
+                        friend,
+                        topic,
+                        v["chatBefore"].as_i64().unwrap_or(i64::MAX),
+                    )?;
+                    out["chatHasOlder"] = json!(chat.len() > 50);
+                    chat.truncate(50);
+                    out["chat"] = json!(chat);
+                } else if v.get("topic").is_none() {
+                    out["chat"] = json!(rows(&tx,"SELECT c.seq,c.incoming,c.body,c.created,c.error,
+                    CASE WHEN c.incoming AND m.id IS NOT NULL THEN m.status ELSE c.status END AS status,
                     CASE WHEN c.incoming AND m.status IN ('done','declined') THEN m.answer WHEN NOT c.incoming THEN c.answer END AS answer
                     FROM friend_chat c LEFT JOIN messages m ON c.incoming AND m.id=c.request_id
                     WHERE c.box=? AND c.friend=? AND c.seq<? ORDER BY c.seq DESC LIMIT 50",
                     params![name,friend,v["chatBefore"].as_i64().unwrap_or(i64::MAX)])?);
+                } else {
+                    out["chat"] = json!([]);
+                }
             }
         }
         "box" => {
@@ -231,6 +288,32 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 )? == 1,
                 "来源不存在"
             );
+        }
+        "follow_up" => {
+            let body = field(v, "body")?;
+            ensure!(body.len() <= 16384, "消息最多 16,384 字节");
+            let key = field(v, "key")?;
+            ensure!(
+                Uuid::parse_str(key)?.get_version_num() == 4,
+                "Invalid message key"
+            );
+            let (state, sender): (String, String) = tx.query_row(
+                "SELECT status,sender FROM messages WHERE id=? AND box=?",
+                params![id, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            ensure!(state == "done", "消息当前为 {state}");
+            let added = tx.execute(
+                "INSERT INTO request_turns(request_id,author,body,idem) VALUES(?,'owner',?,?)
+                ON CONFLICT(request_id,author,idem) DO NOTHING",
+                params![id, body, key],
+            )?;
+            if added == 0 {
+                let original:String=tx.query_row("SELECT body FROM request_turns WHERE request_id=? AND author='owner' AND idem=?",params![id,key],|r|r.get(0))?;
+                ensure!(original == body, "key_reused_with_different_body");
+            } else {
+                crate::friends::mirror_followup(&tx, name, &sender, id, key, body)?;
+            }
         }
         "claim" | "reply" | "decline" | "dispatch" => {
             let current: String =

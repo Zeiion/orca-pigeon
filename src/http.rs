@@ -26,6 +26,7 @@ pub fn router(origin: String) -> Router {
         )
         .route("/v1/inboxes/{name}/requests", post(submit))
         .route("/v1/requests/{id}", get(receipt))
+        .route("/v1/requests/{id}/messages", get(history).post(append))
         .layer(DefaultBodyLimit::max(32 * 1024))
         .with_state(origin)
 }
@@ -143,6 +144,7 @@ async fn guide(
         } else {
             include_str!("guide.en.md")
         })
+        .replace("{{watch}}", include_str!("watch.sh").trim_end())
         .replace("{{origin}}", &origin)
         .replace("{{box}}", &name)
         .replace("{{guest_policy}}", &guest_policy)
@@ -179,12 +181,7 @@ fn bearer(headers: &HeaderMap) -> Api<Option<&str>> {
 struct Letter {
     body: String,
 }
-async fn submit(
-    Path(name): Path<String>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(letter): Json<Letter>,
-) -> Api<(StatusCode, Json<Value>)> {
+fn message_key<'a>(headers: &'a HeaderMap, letter: &Letter) -> Api<&'a str> {
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -193,6 +190,53 @@ async fn submit(
     if letter.body.trim().is_empty() || letter.body.len() > 16384 {
         return Err(Error(400, "invalid_body"));
     }
+    Ok(key)
+}
+
+fn friend_topic(headers: &HeaderMap) -> Api<Option<(&str, std::borrow::Cow<'_, str>)>> {
+    let (topic, subject) = match (
+        headers.get("x-pigeon-topic"),
+        headers.get("x-pigeon-subject"),
+    ) {
+        (None, None) => return Ok(None),
+        (Some(topic), Some(subject)) => (topic.to_str(), subject.to_str()),
+        _ => return Err(Error(400, "invalid_topic")),
+    };
+    let invalid = || Error(400, "invalid_topic");
+    let topic = topic.map_err(|_| invalid())?;
+    let raw = subject.map_err(|_| invalid())?;
+    if topic.len() != 32
+        || !topic
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        || raw.as_bytes().iter().enumerate().any(|(i, c)| {
+            *c == b'%'
+                && !raw
+                    .as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return Err(invalid());
+    }
+    let title = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    if title.trim().is_empty() || title.len() > 120 || title.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(Some((topic, title)))
+}
+
+async fn submit(
+    Path(name): Path<String>,
+    State(origin): State<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(letter): Json<Letter>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let key = message_key(&headers, &letter)?;
+    let topic = friend_topic(&headers)?;
     let mut conn = db()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (guest, target): (bool, Option<String>) = tx
@@ -232,6 +276,15 @@ async fn submit(
     if !allowed {
         return Err(Error(403, "access_revoked"));
     }
+    if topic.is_some()
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM friends WHERE box=? AND id=? AND out_token IS NOT NULL)",
+            params![name, sender],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error(403, "friend_required"));
+    }
     let idem = hash(key);
     if let Some((id, body, status)) = tx
         .query_row(
@@ -247,10 +300,13 @@ async fn submit(
         )
         .optional()?
     {
-        if body != letter.body {
+        let expected = topic.as_ref().map_or("general", |(topic, _)| *topic);
+        if body != letter.body
+            || crate::friends::received_topic(&tx, &name, &sender, &id)? != expected
+        {
             return Err(Error(409, "key_reused_with_different_body"));
         }
-        return Ok((StatusCode::OK, Json(json!({"id":id,"status":status}))));
+        return Ok((StatusCode::OK, submission(&origin, &id, &status)));
     }
     if !remaining {
         return Err(Error(429, "quota_exhausted"));
@@ -273,15 +329,32 @@ async fn submit(
         "INSERT INTO messages(id,box,sender,idem,body,status,target) VALUES(?,?,?,?,?,?,?)",
         params![id, name, sender, idem, letter.body, state, target],
     )?;
+    if let Some((topic, title)) = topic {
+        crate::friends::incoming_topic(&tx, &name, &sender, &id, topic, title.trim())?;
+    }
     tx.execute(
         "UPDATE grants SET used=used+1 WHERE id=? AND box=?",
         params![sender, name],
     )?;
     tx.commit()?;
-    Ok((StatusCode::ACCEPTED, Json(json!({"id":id,"status":state}))))
+    Ok((StatusCode::ACCEPTED, submission(&origin, &id, state)))
 }
 
-async fn receipt(Path(id): Path<String>, headers: HeaderMap) -> Api<Json<Value>> {
+fn submission(origin: &str, id: &str, status: &str) -> Json<Value> {
+    Json(
+        json!({"id":id,"status":status,"conversationUrl":format!("{origin}/v1/requests/{id}/messages")}),
+    )
+}
+
+struct Receipt {
+    name: String,
+    sender: String,
+    status: String,
+    answer: Option<String>,
+    answered_at: Option<i64>,
+}
+
+fn authorize(conn: &rusqlite::Connection, id: &str, headers: &HeaderMap) -> Api<Receipt> {
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -291,12 +364,100 @@ async fn receipt(Path(id): Path<String>, headers: HeaderMap) -> Api<Json<Value>>
     } else {
         (
             false,
-            bearer(&headers)?.ok_or(Error(401, "credential_required"))?,
+            bearer(headers)?.ok_or(Error(401, "credential_required"))?,
         )
     };
-    let result=db()?.query_row("SELECT m.status,CASE WHEN m.status IN ('done','declined') THEN m.answer END FROM messages m JOIN grants g ON g.id=m.sender AND g.box=m.box
+    conn.query_row("SELECT m.box,m.sender,m.status,CASE WHEN m.status IN ('done','declined') THEN m.answer END,
+        (SELECT created FROM request_turns t WHERE t.request_id=m.id AND t.author='owner' AND t.idem='initial-answer')
+        FROM messages m JOIN grants g ON g.id=m.sender AND g.box=m.box
         WHERE m.id=?1 AND g.blocked=0 AND (g.expires=0 OR g.expires>unixepoch()) AND
         ((?2 AND m.sender LIKE 'ip:%' AND m.idem=?3) OR (NOT ?2 AND g.token=?3))",
-        params![id,guest,hash(cred)],|r|Ok(json!({"id":id,"status":r.get::<_,String>(0)?,"answer":r.get::<_,Option<String>>(1)?}))).optional()?;
-    Ok(Json(result.ok_or(Error(404, "unknown_receipt"))?))
+        params![id,guest,hash(cred)],|r|Ok(Receipt{name:r.get(0)?,sender:r.get(1)?,status:r.get(2)?,answer:r.get(3)?,answered_at:r.get(4)?})).optional()?.ok_or(Error(404,"unknown_receipt"))
+}
+
+async fn receipt(Path(id): Path<String>, headers: HeaderMap) -> Api<Json<Value>> {
+    let r = authorize(&db()?, &id, &headers)?;
+    let mut result = json!({"id":id,"status":r.status,"answer":r.answer});
+    if let Some(time) = r.answered_at {
+        result["answeredAt"] = json!(time);
+    }
+    Ok(Json(result))
+}
+
+async fn history(
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let mut conn = db()?;
+    let tx = conn.transaction()?;
+    let r = authorize(&tx, &id, &headers)?;
+    let after = match query.as_deref() {
+        None | Some("") => -1,
+        Some(q) => q
+            .strip_prefix("after=")
+            .and_then(|n| n.parse::<i64>().ok())
+            .filter(|n| *n >= -1)
+            .ok_or(Error(400, "invalid_cursor"))?,
+    };
+    let mut entries = crate::store::rows(
+        &tx,
+        "SELECT seq,author,body,created FROM conversation_entries WHERE request_id=? AND seq>? ORDER BY seq LIMIT 51",
+        params![id, after],
+    )?;
+    let more = entries.len() > 50;
+    entries.truncate(50);
+    let next = entries
+        .last()
+        .and_then(|e| e["seq"].as_i64())
+        .unwrap_or(after);
+    Ok(Json(
+        json!({"id":id,"status":r.status,"messages":entries,"next":next,"hasMore":more}),
+    ))
+}
+
+async fn append(
+    Path(id): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(letter): Json<Letter>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let key = hash(message_key(&headers, &letter)?);
+    let mut conn = db()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let r = authorize(&tx, &id, &headers)?;
+    if let Some(ip) = r.sender.strip_prefix("ip:") {
+        let guests: bool =
+            tx.query_row("SELECT guests FROM boxes WHERE name=?", [&r.name], |row| {
+                row.get(0)
+            })?;
+        if !guests
+            || ip
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .map(|a| a.to_canonical())
+                != Some(peer.ip().to_canonical())
+        {
+            return Err(Error(403, "guest_write_denied"));
+        }
+    }
+    if let Some((seq,body))=tx.query_row("SELECT seq+1,body FROM request_turns WHERE request_id=? AND author='sender' AND idem=?",params![id,key],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()? {
+        if body!=letter.body {return Err(Error(409,"key_reused_with_different_body"));}
+        return Ok((StatusCode::OK,Json(json!({"id":id,"seq":seq}))));
+    }
+    if r.status == "declined" {
+        return Err(Error(409, "conversation_closed"));
+    }
+    let used=tx.execute("UPDATE grants SET used=used+1 WHERE box=? AND id=? AND
+        (quota=-1 OR used < CASE WHEN quota=-2 THEN (SELECT guest_quota FROM boxes WHERE name=grants.box) ELSE quota END)",params![r.name,r.sender])?;
+    if used == 0 {
+        return Err(Error(429, "quota_exhausted"));
+    }
+    tx.execute(
+        "INSERT INTO request_turns(request_id,author,body,idem) VALUES(?,'sender',?,?)",
+        params![id, letter.body, key],
+    )?;
+    let seq = tx.last_insert_rowid() + 1;
+    tx.commit()?;
+    Ok((StatusCode::CREATED, Json(json!({"id":id,"seq":seq}))))
 }

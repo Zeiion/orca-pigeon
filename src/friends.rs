@@ -148,6 +148,162 @@ fn backfill(conn: &Connection, name: &str, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+const GENERAL: &str = "general";
+
+fn topic_fields<'a>(topic: &'a str, title: &'a str) -> Result<(&'a str, &'a str)> {
+    ensure!(!title.chars().any(char::is_control), "invalid_topic_title");
+    let title = title.trim();
+    ensure!(title.len() <= 120, "invalid_topic_title");
+    let topic = if topic.is_empty() { GENERAL } else { topic };
+    ensure!(
+        topic == GENERAL || (valid_id(topic) && !topic.bytes().any(|b| b.is_ascii_uppercase())),
+        "invalid_topic"
+    );
+    ensure!(topic != GENERAL || title.is_empty(), "invalid_topic_title");
+    Ok((topic, title))
+}
+
+fn attach_topic(
+    tx: &Connection,
+    name: &str,
+    friend: &str,
+    seq: i64,
+    topic: &str,
+    title: &str,
+) -> Result<()> {
+    if topic != GENERAL {
+        if title.is_empty() {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM friend_topics WHERE box=? AND friend=? AND id=?)",
+                params![name, friend, topic],
+                |r| r.get(0),
+            )?;
+            ensure!(exists, "invalid_topic_title");
+        } else {
+            tx.execute(
+                "INSERT INTO friend_topics(box,friend,id,title) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                params![name, friend, topic, title],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO friend_chat_details(seq,topic) VALUES(?,?)",
+            params![seq, topic],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn incoming_topic(
+    tx: &Connection,
+    name: &str,
+    sender: &str,
+    request_id: &str,
+    topic: &str,
+    title: &str,
+) -> Result<()> {
+    let (topic, title) = topic_fields(topic, title)?;
+    if topic != GENERAL {
+        let seq: i64 = tx
+            .query_row(
+                "SELECT seq FROM friend_chat WHERE box=? AND friend=? AND incoming=1 AND msg_key=?",
+                params![name, sender, request_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("topic_requires_paired_friend")?;
+        attach_topic(tx, name, sender, seq, topic, title)?;
+    }
+    Ok(())
+}
+
+pub fn received_topic(
+    tx: &Connection,
+    name: &str,
+    sender: &str,
+    request_id: &str,
+) -> Result<String> {
+    Ok(tx
+        .query_row(
+            "SELECT d.topic FROM friend_chat c JOIN friend_chat_details d ON d.seq=c.seq
+        WHERE c.box=? AND c.friend=? AND c.incoming=1 AND c.msg_key=?",
+            params![name, sender, request_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| GENERAL.to_owned()))
+}
+
+fn enqueue(
+    tx: &Connection,
+    name: &str,
+    friend: &str,
+    key: &str,
+    body: &str,
+) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
+        "INSERT INTO friend_chat(box,friend,incoming,msg_key,body,status)
+        SELECT f.box,f.id,0,?,?,'sending' FROM friends f JOIN grants g USING(box,id)
+        WHERE f.box=? AND f.id=? AND f.out_token IS NOT NULL AND g.blocked=0 AND (g.expires=0 OR g.expires>unixepoch())
+        ON CONFLICT(box,friend,incoming,msg_key) DO NOTHING",
+        params![key, body, name, friend],
+    )? == 1)
+}
+
+pub fn mirror_followup(
+    tx: &Connection,
+    name: &str,
+    sender: &str,
+    request_id: &str,
+    side_key: &str,
+    body: &str,
+) -> Result<()> {
+    // Owner idempotency keys are scoped to a request. The peer's wire keys are scoped to a grant.
+    let digest = hash(&format!("follow-up:{request_id}:{side_key}"));
+    let bytes = uuid::Uuid::parse_str(&digest[..32])?.into_bytes();
+    let key = uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string();
+    if enqueue(tx, name, sender, &key, body)? {
+        let seq = tx.last_insert_rowid();
+        let topic = received_topic(tx, name, sender, request_id)?;
+        attach_topic(tx, name, sender, seq, &topic, "")?;
+    }
+    Ok(())
+}
+
+pub fn topics(tx: &Connection, name: &str, friend: &str) -> Result<Vec<Value>> {
+    rows(tx,
+        "WITH events AS (
+            SELECT topic,seq,
+                CASE WHEN answer_created IS NOT NULL AND answer IS NOT NULL THEN answer ELSE body END AS last_body,
+                max(created,coalesce(answer_created,created)) AS latest
+            FROM friend_topic_entries WHERE box=?1 AND friend=?2
+        ), ranked AS (
+            SELECT *,count(*) OVER (PARTITION BY topic) AS count,
+                row_number() OVER (PARTITION BY topic ORDER BY latest DESC,seq DESC) AS rank FROM events
+        )
+        SELECT topic AS id,coalesce(t.title,'') AS title,r.last_body,r.latest AS created,r.count
+        FROM ranked r LEFT JOIN friend_topics t ON t.box=?1 AND t.friend=?2 AND t.id=r.topic
+        WHERE rank=1 ORDER BY r.latest DESC,r.seq DESC",
+        params![name,friend],
+    )
+}
+
+pub fn topic_chat(
+    tx: &Connection,
+    name: &str,
+    friend: &str,
+    topic: &str,
+    before: i64,
+) -> Result<Vec<Value>> {
+    let (topic, _) = topic_fields(topic, "")?;
+    rows(tx,
+        "SELECT seq,topic,incoming,body,created,error,status,answer,answer_created
+        FROM friend_topic_entries WHERE box=? AND friend=? AND topic=? AND seq<? ORDER BY seq DESC LIMIT 51",
+        params![name,friend,topic,before],
+    )
+}
+
 pub fn admin(tx: &Connection, op: &str, v: &Value) -> Result<Value> {
     let name = v["box"].as_str().unwrap_or("inbox");
     match op {
@@ -237,21 +393,45 @@ pub fn admin(tx: &Connection, op: &str, v: &Value) -> Result<Value> {
             let id = field(v, "id")?;
             let body = field(v, "body")?;
             ensure!(body.len() <= 16384, "消息最多 16,384 字节");
-            let key = uuid::Uuid::new_v4().to_string();
-            let sent = tx.execute(
-                "INSERT INTO friend_chat(box,friend,incoming,msg_key,body,status)
-                SELECT f.box,f.id,0,?,?,'sending' FROM friends f JOIN grants g USING(box,id)
-                WHERE f.box=? AND f.id=? AND f.out_token IS NOT NULL AND g.blocked=0 AND (g.expires=0 OR g.expires>unixepoch())",
-                params![key, body, name, id],
+            let optional = |k| {
+                v.get(k)
+                    .map(|s| s.as_str().context("invalid_topic_fields"))
+                    .transpose()
+            };
+            let (topic, title) = topic_fields(
+                optional("topic")?.unwrap_or(GENERAL),
+                optional("title")?.unwrap_or(""),
             )?;
-            ensure!(sent == 1, "好友未连接、已禁用或已过期");
+            let key = if let Some(key) = v.get("key") {
+                let key = uuid::Uuid::parse_str(key.as_str().context("invalid_message_key")?)?;
+                ensure!(key.get_version_num() == 4, "invalid_message_key");
+                key
+            } else {
+                uuid::Uuid::new_v4()
+            }
+            .to_string();
+            if enqueue(tx, name, id, &key, body)? {
+                attach_topic(tx, name, id, tx.last_insert_rowid(), topic, title)?;
+            } else {
+                let original:Option<(String,String)> = tx.query_row(
+                    "SELECT body,topic FROM friend_topic_entries WHERE box=? AND friend=? AND incoming=0 AND msg_key=?",
+                    params![name,id,key], |r| Ok((r.get(0)?,r.get(1)?)),
+                ).optional()?;
+                let (text, thread) = original.context("好友未连接、已禁用或已过期")?;
+                ensure!(
+                    text == body && thread == topic,
+                    "key_reused_with_different_message"
+                );
+            }
         }
         "friend_due" => {
             let jobs = rows(
                 tx,
-                "SELECT c.seq,c.msg_key,c.request_id,c.body,f.origin,f.peer_box,f.out_token FROM friend_chat c
+                "SELECT c.seq,c.msg_key,c.request_id,c.body,f.origin,f.peer_box,f.out_token,d.topic,t.title FROM friend_chat c
                 JOIN friends f ON f.box=c.box AND f.id=c.friend
                 JOIN grants g ON g.box=f.box AND g.id=f.id
+                LEFT JOIN friend_chat_details d ON d.seq=c.seq
+                LEFT JOIN friend_topics t ON t.box=c.box AND t.friend=c.friend AND t.id=d.topic
                 WHERE c.incoming=0 AND c.next_check>=0 AND c.next_check<=unixepoch() AND f.out_token IS NOT NULL
                 AND g.blocked=0 AND (g.expires=0 OR g.expires>unixepoch())
                 AND (c.request_id IS NOT NULL OR NOT EXISTS(
@@ -272,12 +452,21 @@ pub fn admin(tx: &Connection, op: &str, v: &Value) -> Result<Value> {
         "friend_result" => {
             let status = field(v, "status")?;
             let delay = v["delay"].as_i64().context("缺少重试间隔")?;
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE friend_chat SET status=?,request_id=coalesce(?,request_id),answer=coalesce(?,answer),error=?,
                 next_check=CASE WHEN ?<0 THEN -1 ELSE unixepoch()+? END WHERE seq=? AND incoming=0 AND next_check>=0",
                 params![status, v["request_id"].as_str(), v["answer"].as_str(), v["error"].as_str(),
                     delay, delay, v["seq"].as_i64()],
             )?;
+            if updated == 1
+                && let Some(created) = v["answer_created"].as_i64().filter(|n| *n > 0)
+            {
+                tx.execute(
+                    "INSERT INTO friend_chat_details(seq,answer_created) VALUES(?,?)
+                    ON CONFLICT(seq) DO UPDATE SET answer_created=excluded.answer_created",
+                    params![v["seq"].as_i64(), created],
+                )?;
+            }
         }
         "friend_retry" => {
             let updated = tx.execute(

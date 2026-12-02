@@ -3,12 +3,17 @@
 import json
 import os
 import select
+import sqlite3
+import ssl
 import subprocess
 import tempfile
 import time
+import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,18 +75,21 @@ class Peer:
         ))
         stack.callback(self.worker.stdin.close)
 
-    def call(self, op, **data):
+    def request(self, op, **data):
         request = {"op": op, "data": {"box": self.box, **data}}
         self.worker.stdin.write(json.dumps(request) + "\n")
         self.worker.stdin.flush()
-        response = read_response(self.worker)
+        return read_response(self.worker)
+
+    def call(self, op, **data):
+        response = self.request(op, **data)
         assert "result" in response, (op, response)
         return response["result"]
 
-    def wait_for(self, friend, body, status):
+    def wait_for(self, friend, body, status, **scope):
         deadline = time.monotonic() + 20
         while True:
-            snapshot = self.call("snapshot", friend=friend)
+            snapshot = self.call("snapshot", friend=friend, **scope)
             matches = [row for row in snapshot["chat"] if row["body"] == body]
             if len(matches) == 1 and matches[0]["status"] == status:
                 return matches[0]
@@ -139,13 +147,117 @@ def exercise(root):
         for peer, friend, history in ((alice, bob_id, histories[0]), (bob, alice_id, histories[1])):
             check_contact(peer, friend)
             assert len(history) == 2 and peer.call("snapshot", friend=friend)["chat"] == history
+            grouped = peer.call("snapshot", friend=friend, topic="general")
+            assert [t["id"] for t in grouped["topics"]] == ["general"]
+            assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]
         bob.call("friend_send", id=alice_id, body="Over quota")
         assert bob.wait_for(alice_id, "Over quota", "failed")["error"] == "quota_exhausted"
         received = alice.call("snapshot", friend=bob_id)
         assert len(received["chat"]) == 2 and len(received["messages"]) == 1
 
 
+def check_topics(root):
+    with running_pair(root) as (alice, bob):
+        for peer in (alice, bob):
+            peer.call("box", guests=False, guestQuota=20)
+        invite = alice.call("invite", quota=20)
+        bob_id = invite["id"]
+        alice_id = bob.call("acceptFriend", link=f"{alice.origin}/i/alice#invite={invite['code']}")["id"]
+        one, two = uuid.uuid4().hex, uuid.uuid4().hex
+        title = "交接与发布 / EMEA + 🐦"
+        send = dict(id=bob_id, topic=one, title=title, key=str(uuid.uuid4()), body="First topic")
+        alice.call("friend_send", **send)
+        alice.call("friend_send", **send)
+        for changes in [dict(topic=two), dict(body="Different")]:
+            assert "key_reused" in alice.request("friend_send", **dict(send, **changes))["error"]
+        for changes in [dict(topic="zz"), dict(title="line\nbreak"), dict(title="字" * 41)]:
+            assert "invalid_topic" in alice.request("friend_send", **dict(send, **changes))["error"]
+        assert alice.request("friend_send", id=bob_id, topic=two, body="No title")["error"] == "invalid_topic_title"
+        alice.call("friend_send", id=bob_id, topic=two, title=title, body="Second topic")
+        for topic, body in ((one, "First topic"), (two, "Second topic")):
+            bob.wait_for(alice_id, body, "pending", topic=topic)
+        for peer, friend in ((alice, bob_id), (bob, alice_id)):
+            snap = peer.call("snapshot", friend=friend, topic=one)
+            assert {(t["id"], t["title"], t["count"]) for t in snap["topics"]} == {
+                (one, title, 1), (two, title, 1),
+            }
+            assert [c["body"] for c in snap["chat"]] == ["First topic"]
+            assert not peer.call("snapshot", friend=friend, topic="general")["chat"]
+
+        request_id = next(m["id"] for m in bob.call("snapshot")["messages"] if m["body"] == "First topic")
+        bob.call("reply", id=request_id, answer="Received")
+        answer = alice.wait_for(bob_id, "First topic", "done", topic=one)
+        local = bob.wait_for(alice_id, "First topic", "done", topic=one)
+        assert answer["answer"] == local["answer"] == "Received"
+        assert answer["answer_created"] == local["answer_created"] > 0
+        turn = dict(id=request_id, key=str(uuid.uuid4()), body="Owner follow-up")
+        bob.call("follow_up", **turn)
+        bob.call("follow_up", **turn)
+        alice.wait_for(bob_id, turn["body"], "pending", topic=one)
+        with sqlite3.connect(root / "alice" / "inbox.sqlite3") as db:
+            token, = db.execute("SELECT out_token FROM friends WHERE box='alice' AND id=?", (bob_id,)).fetchone()
+        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=bob.cert)))
+        submit = bob.origin + "/v1/inboxes/bob/requests"
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                   "Idempotency-Key": send["key"], "X-Pigeon-Subject": quote(title, safe="")}
+        opening = json.dumps({"body": send["body"]}).encode()
+        with opener.open(Request(submit, opening, dict(headers, **{"X-Pigeon-Topic": one})), timeout=3) as response:
+            assert response.status == 200 and json.load(response)["id"] == request_id
+        try:
+            opener.open(Request(submit, opening, dict(headers, **{"X-Pigeon-Topic": two})), timeout=3)
+        except HTTPError as error:
+            assert error.code == 409
+        else:
+            raise AssertionError("Reused wire key was accepted for a different topic")
+        append = Request(bob.origin + f"/v1/requests/{request_id}/messages",
+                         json.dumps({"body": "Sender follow-up"}).encode(),
+                         {"Authorization": "Bearer " + token, "Idempotency-Key": str(uuid.uuid4()),
+                          "Content-Type": "application/json"})
+        for status in (201, 200):
+            with opener.open(append, timeout=3) as response:
+                assert response.status == status
+        thread = bob.call("snapshot", friend=alice_id, topic=one)["chat"]
+        assert [(c["body"], c["answer"]) for c in thread] == [
+            ("Sender follow-up", None), ("Owner follow-up", None), ("First topic", "Received"),
+        ]
+        assert bob.call("snapshot", friend=alice_id, topic=one, chatBefore=thread[0]["seq"])["chat"] == thread[1:]
+        assert [c["body"] for c in bob.call("snapshot", friend=alice_id, topic=two)["chat"]] == ["Second topic"]
+
+        # Both contacts have the same device name and reuse the exact same topic ID.
+        bob.call("box", box="other", guests=False)
+        extra = alice.call("invite", quota=4)
+        other = bob.call("acceptFriend", box="other", link=f"{alice.origin}/i/alice#invite={extra['code']}")["id"]
+        alice.call("friend_send", id=extra["id"], topic=one, title="Private scope", body="Other contact")
+        bob.wait_for(other, "Other contact", "pending", topic=one, box="other")
+        scoped = alice.call("snapshot", friend=extra["id"], topic=one)
+        assert [t["title"] for t in scoped["topics"]] == ["Private scope"]
+        assert [c["body"] for c in scoped["chat"]] == ["Other contact"]
+        assert not any(c["body"] == "Other contact" for c in alice.call("snapshot", friend=bob_id, topic=one)["chat"])
+        # A newly paired grant for exactly the same two inboxes starts with its own topics.
+        alice.call("delete_source", id=extra["id"])
+        bob.call("delete_source", box="other", id=other)
+        fresh = alice.call("invite", quota=4)
+        fresh_id = bob.call("acceptFriend", box="other", link=f"{alice.origin}/i/alice#invite={fresh['code']}")["id"]
+        assert fresh["id"] != extra["id"] and fresh_id != other
+        assert not alice.call("snapshot", friend=fresh["id"], topic=one)["chat"]
+        alice.call("friend_send", id=fresh["id"], topic=one, title="New contact", body="New grant")
+        bob.wait_for(fresh_id, "New grant", "pending", topic=one, box="other")
+        bob.call("friend_send", box="other", id=fresh_id, topic=one, body="Same topic without title")
+        alice.wait_for(fresh["id"], "Same topic without title", "pending", topic=one)
+
+        page_id = uuid.uuid4().hex
+        alice.call("friend_send", id=bob_id, topic=page_id, title="Page test", body="0")
+        for i in range(1, 51):
+            alice.call("friend_send", id=bob_id, topic=page_id, body=str(i))
+        page = alice.call("snapshot", friend=bob_id, topic=page_id)
+        assert len(page["chat"]) == 50 and page["chatHasOlder"]
+        older = alice.call("snapshot", friend=bob_id, topic=page_id, chatBefore=page["chat"][-1]["seq"])
+        assert [r["body"] for r in older["chat"]] == ["0"] and not older["chatHasOlder"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="pigeon-friends-") as root:
         exercise(Path(root))
-    print("Two-worker HTTPS invitation, retry, bidirectional chat, replies, restart and quota passed")
+    with tempfile.TemporaryDirectory(prefix="pigeon-topics-") as root:
+        check_topics(Path(root))
+    print("Two-worker HTTPS pairing, topics, retries, scoped follow-ups, timestamps, restart and quota passed")

@@ -116,7 +116,10 @@ test('default to English, persist the selected language, and chat without transl
           return {}
         }
         if (op === 'friend_send') {
-          assert.deepEqual(data, { box: 'inbox', id: peer.id, body: '保存来源权限' })
+          assert.equal(data.box, 'inbox')
+          assert.equal(data.id, peer.id)
+          assert.equal(data.topic, 'general')
+          assert.equal(data.body, '保存来源权限')
           chat.unshift({
             seq: 2,
             incoming: 0,
@@ -126,13 +129,20 @@ test('default to English, persist the selected language, and chat without transl
           })
           return {}
         }
+        if (op === 'newMessageKey') return '8ab4248f-6666-4ed1-a0ca-75e1f2717f92'
         assert.equal(op, 'snapshot')
         return {
           boxes: [{ name: 'inbox', guests: 1 }],
           messages: [],
           grants: [],
           friends: [peer],
-          chat: data.friend === peer.id ? chat : [],
+          topics:
+            data.friend === peer.id
+              ? [{ id: 'general', title: '', count: 1, last_body: '你好', created: 1700000000 }]
+              : [],
+          chatTopic: data.topic ?? null,
+          chatFriend: data.friend ?? null,
+          chat: data.topic === 'general' ? chat : [],
           service: { online: false },
           interfaces: [],
         }
@@ -148,7 +158,8 @@ test('default to English, persist the selected language, and chat without transl
     )
     assert.ok(view.find({ label: peer.name }))
     await view.press({ label: peer.name })
-    assert.ok(view.find({ text: 'Reply · 开始对话' }))
+    await view.press({ label: 'General' })
+    assert.ok(view.find({ text: '开始对话' }))
     await view.type({ label: 'Message' }, '保存来源权限')
     await view.press({ label: 'Mailbox settings' })
     assert.equal(view.find({ label: 'Language' }).props.value, 'en')
@@ -159,7 +170,7 @@ test('default to English, persist the selected language, and chat without transl
     await view.press({ text: '发送消息' })
     assert.ok(view.find({ text: '待发送' }))
     assert.ok(view.find({ text: '保存来源权限' }))
-    assert.ok(view.find({ text: '回复 · 开始对话' }))
+    assert.ok(view.find({ text: '开始对话' }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     await view.unmount()
@@ -172,6 +183,67 @@ test('default to English, persist the selected language, and chat without transl
     assert.equal(view.persisted.storage.mailboxView, 'mail')
     assert.ok(view.find({ type: 'EmptyState' }).props.title === 'No requests yet')
     assert.deepEqual(changes, ['zh-CN', 'en'])
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('read and continue an answered inbox conversation, including older undated replies', async () => {
+  const message = {
+    id: 'letter',
+    box: 'inbox',
+    sender: 'guest',
+    body: 'Hello',
+    created: 1700000000,
+    status: 'done',
+    turn_count: 3,
+    preview: 'Latest answer',
+    last_author: 'owner',
+  }
+  const lengthy = 'More information about the request. '.repeat(15)
+  const entries = [
+    { seq: 0, author: 'sender', body: 'Hello', created: message.created },
+    { seq: 1, author: 'owner', body: lengthy, created: null },
+    { seq: 4, author: 'owner', body: 'Latest answer', created: 1700000030 },
+  ]
+  const key = 'a0ceab02-99af-4d57-8bfa-1812eb00de55'
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'newMessageKey') return key
+        if (op === 'follow_up') {
+          assert.deepEqual(data, { box: 'inbox', id: message.id, body: 'One more thing', key })
+          entries.push({ seq: 5, author: 'owner', body: data.body, created: 1700000100 })
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox', guests: 1 }],
+          messages: [message],
+          friends: [],
+          grants: [],
+          interfaces: [],
+          service: { online: true },
+          thread: data.thread === message.id ? { message, entries, hasOlder: false } : null,
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ text: 'Inbox' })
+    await view.press({ label: 'guest' })
+    assert.ok(view.find({ text: 'Time not recorded' }))
+    assert.ok(!view.find({ text: lengthy }))
+    await view.press({ text: 'Show full message' })
+    assert.ok(view.find({ text: lengthy }))
+    await view.type({ label: 'Continue the conversation' }, 'One more thing')
+    await view.press({ text: 'Send message' })
+    assert.ok(view.find({ text: 'One more thing' }))
+    assert.ok(view.find({ text: 'Latest answer' }))
+    assert.equal(view.find({ label: 'Continue the conversation' }).props.value, '')
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
   } finally {
@@ -213,7 +285,7 @@ test('accept a friend invitation and show remote diagnostics in English', async 
     assert.ok(view.find({ text: 'The invitation is invalid or has already been used.' }))
     await view.press({ text: 'Accept and start chat' })
     assert.ok(view.find({ text: 'Jules' }))
-    assert.ok(view.find({ text: 'No messages yet.' }))
+    assert.ok(view.find({ text: 'New topic' }))
     await view.press({ text: 'Back to friends' })
     assert.ok(view.find({ label: 'Friends list' }))
     assert.ok(view.find({ label: 'Jules' }))
@@ -274,9 +346,19 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
   const view = await mount(panel, { host })
   try {
     await view.press({ label: '信箱设置' })
-    const accessHeader = (state) => ({ type: 'ListItem', text: new RegExp('邀请与访问来源\\s*' + state) })
+    const accessHeader = (state) => ({
+      type: 'ListItem',
+      text: new RegExp('邀请与访问来源\\s*' + state),
+    })
     assert.equal(view.find(accessHeader('已收起')).props.icon, 'next')
-    for (const title of ['信箱设置', '语言', '访客投递', '未持凭证的请求', '默认接待', '接待方式']) {
+    for (const title of [
+      '信箱设置',
+      '语言',
+      '访客投递',
+      '未持凭证的请求',
+      '默认接待',
+      '接待方式',
+    ]) {
       assert.equal(view.find({ type: 'Text', text: title }).props.size, 'xs')
     }
     await view.press(accessHeader('已收起'))

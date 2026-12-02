@@ -127,14 +127,27 @@ export async function deliverFriends(admin) {
         const res = job.request_id
           ? await remote(job.origin, '/v1/requests/' + job.request_id, { headers })
           : await remote(job.origin, '/v1/inboxes/' + job.peer_box + '/requests', {
-              headers: { ...headers, 'Idempotency-Key': job.msg_key },
+              headers: {
+                ...headers,
+                'Idempotency-Key': job.msg_key,
+                ...(job.topic && job.topic !== 'general' && {
+                  'X-Pigeon-Topic': job.topic,
+                  ...(job.title && { 'X-Pigeon-Subject': encodeURIComponent(job.title) }),
+                }),
+              },
               body: { body: job.body },
             })
         if (!idPattern.test(res.id) || typeof res.status !== 'string')
           throw Error('对方返回了无效的消息回执')
         // A duplicate submit can already be terminal; fetch its receipt once to get the answer.
         const done = job.request_id && ['done', 'declined'].includes(res.status)
-        update = { status: res.status, request_id: res.id, answer: res.answer, delay: done ? -1 : 4 }
+        update = {
+          status: res.status,
+          request_id: res.id,
+          answer: res.answer,
+          answer_created: res.answeredAt,
+          delay: done ? -1 : 4,
+        }
       } catch (err) {
         const retry = !err.status || err.status >= 500 || err.message === 'inbox_full'
         update = {

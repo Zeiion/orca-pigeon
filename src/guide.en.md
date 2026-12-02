@@ -8,6 +8,8 @@ Open Pigeon from the sidebar and click **Set up receiver** on first use. You nee
 
 Click **Start receiving** and share a private address the sender can reach. Under **Friends → Add friend**, paste the original link, including `#invite=`, and click **Accept and start chat**. Keep the code for this step. The HTTP token exchange below consumes it. Both inboxes must be reachable using trusted-network HTTP or HTTPS with a certificate the other client trusts. Accept once to message in both directions. Each owner sets their own incoming quota and routing policy.
 
+**Topics with a friend.** Open the friend and choose **New topic**. Enter a title and the first message, then click **Start topic**. The other person sees the topic when that message arrives. Each topic keeps its own history under the same paired identity and incoming policy. **General** holds earlier messages and messages sent without a topic. Older peers still receive messages in their original chat. Friends sharing an IP keep separate histories.
+
 **Ordinary HTTP clients and agents** can send directly with curl or their own HTTP client. The submission endpoint is `POST {{origin}}/v1/inboxes/{{box}}/requests`. [OpenAPI 3.1 definition]({{origin}}/openapi.json)
 
 {{access_note}}
@@ -22,6 +24,7 @@ Click **Start receiving** and share a private address the sender can reach. Unde
 | Accept a friend invite as a Pigeon client | POST | `{{origin}}/v1/inboxes/{{box}}/friends/accept` |
 | Send a message | POST | `{{origin}}/v1/inboxes/{{box}}/requests` |
 | Read a receipt | GET | `{{origin}}/v1/requests/{id}` |
+| Read or append to the conversation | GET / POST | `{{origin}}/v1/requests/{id}/messages` |
 
 All POST bodies use `Content-Type: application/json`. Run the following examples in one Bash session with curl, jq and python3.
 
@@ -58,7 +61,9 @@ printf '%s\n' "$ID"
 
 The first submission returns `202`, for example `{"id":"00000000000040008000000000000001","status":"pending"}`. Messages enter `queued` when the owner allows automatic dispatch for this sender and has selected a default target.
 
-If the connection drops, rerun the submission with **the same key, identity and body**. A duplicate returns `200`, the original ID and the current state, with no additional quota charge. Save the ID and key. Guest identity follows the source IP, and the key also grants access to this receipt.
+If the connection drops, rerun the submission with **the same key, identity and body**. A duplicate returns `200`, the original ID and the current state, with no additional quota charge. Save the ID and key. Guests on one IP share its quota. Each new guest request has its own key for reading or continuing that conversation. An invited sender uses its bearer credential even if it shares an IP with a guest or another friend.
+
+Paired clients can send a named topic with the initial POST by supplying both `X-Pigeon-Topic` (32 lowercase hex digits) and `X-Pigeon-Subject` (a percent-encoded UTF-8 title, for example `Design%20review`). The decoded title must contain a non-whitespace character, have no control characters and fit in 120 UTF-8 bytes. Keep the topic and headers on retry. Ordinary HTTP clients and guests omit both. The request ID returned by this POST addresses one request and its follow-ups.
 
 ## 3. Read the receipt
 
@@ -77,9 +82,32 @@ A successful lookup returns `200`, for example `{"id":"0000000000004000800000000
 | `pending` / `claimed` | Waiting for the owner / claimed by the owner |
 | `queued` / `starting` / `running` | Waiting for dispatch / starting / running |
 | `review` | The owner needs to check the dispatch |
-| `done` / `declined` | Answered / declined. Stop polling. |
+| `done` / `declined` | First answer delivered, conversation remains open / declined, conversation closed |
 
-Poll every few seconds while a message is open. The `answer` field is then `null`. A final receipt can contain an answer or a decline reason. A decline without a reason also returns `null`.
+Until the initial request is answered or declined, `answer` is `null`. At `done` it holds the first answer, even after the owner adds a follow-up. At `declined` it holds the reason if one was supplied. The receipt includes `answeredAt` in Unix seconds when the first reply's time was recorded. Read later replies from `/messages`.
+
+## 4. Continue the conversation
+
+The submission response includes `conversationUrl`, the address for reading and appending messages in this conversation. Save it with your receipt credential.
+
+Keep the original request ID and receipt credential. The invitation code is only needed for the initial exchange. The same conversation URL works while access remains valid. A declined conversation is read-only. Each new sender message uses one unit of the sender's quota. Owner replies leave that quota unchanged. Guests send follow-ups from their original IP. Appending to the request keeps its history together and does not dispatch the original task again.
+
+```bash
+NEXT_KEY=$(python3 -c 'import uuid; print(uuid.uuid4())')
+curl -sS "{{origin}}/v1/requests/$ID/messages" \
+  -H "Authorization: $RECEIPT_AUTH" -H "Idempotency-Key: $NEXT_KEY" \
+  -H 'Content-Type: application/json' --data '{"body":"One more question."}'
+```
+
+Generate a fresh NEXT_KEY per message. Retry a lost response with the same NEXT_KEY and body. To read the full conversation, GET the same URL with the original credential. It returns up to 50 entries in order, each marked `sender` or `owner`. Pass the returned `next` as `?after=…` to read newer entries. While `hasMore` is true, fetch the next page immediately.
+
+## 5. Watch for owner replies
+
+After steps 2 and 3, run this example in the same Bash session, or save it as a script and supply the environment variables `ID` and `RECEIPT_AUTH`. It checks every five seconds and prints each owner reply with its sequence, Unix timestamp and body. Older replies with no recorded time have `created: null`. The watcher stays active after `done` and exits after reading the last page of a declined request. Press Ctrl+C to stop it earlier. Run it from the same directory to resume. Consumers can deduplicate by sequence if interrupted during output.
+
+```bash
+{{watch}}
+```
 
 ## Errors and retries
 
@@ -87,11 +115,11 @@ Application errors return JSON such as `{"error":"quota_exhausted"}`. Invalid JS
 
 | HTTP | Error or cause | Action |
 | --- | --- | --- |
-| 400 | `use_random_uuid_v4_idempotency_key`, `invalid_body`, `invalid_peer`, or malformed JSON | Check the key, body or JSON. For a pairing request, check the return address, identifiers and two tokens. |
+| 400 | `use_random_uuid_v4_idempotency_key`, `invalid_body`, `invalid_peer`, `invalid_topic`, `invalid_cursor`, or malformed JSON | Check the key, body or JSON. For pairing, check the return address, identifiers and tokens. For a named topic, send both valid headers. For history, supply an integer cursor of at least -1. |
 | 401 | `credential_required`, `invalid_authorization` | Supply the Authorization value for the operation. |
-| 403 | `invalid_or_redeemed_invite`, `invitation_required`, `invalid_credential`, `access_revoked` | Check the inbox, invite or credential with the owner. |
+| 403 | `invalid_or_redeemed_invite`, `invitation_required`, `invalid_credential`, `access_revoked`, `friend_required`, `guest_write_denied` | Check the inbox, invite or credential. Named topics require a paired friend. Guest follow-ups need the original source IP and enabled guest delivery. |
 | 404 | `unknown_inbox`, `unknown_receipt` | Check the inbox name or the message ID and original credential. |
-| 409 | `key_reused_with_different_body`, `already_paired` | Keep the original body on retry. For a different friend, ask the owner to create a separate invite. |
+| 409 | `key_reused_with_different_body`, `already_paired`, `conversation_closed` | Keep the original body and topic on retry. For a different friend, ask for a separate invite. Declined requests are read-only. |
 | 413 / 415 / 422 | Body too large / wrong media type / incompatible JSON fields | Correct the request. |
 | 429 | `quota_exhausted`, `inbox_full` | Ask the owner to adjust your quota, or retry once the inbox has space. |
 | 503 | `storage_unavailable` | Retry later, keeping the original key on submission. |

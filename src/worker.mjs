@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -349,6 +350,7 @@ export default async function activate(api) {
       online = undefined
       return {}
     }
+    if (op === 'newMessageKey') return randomUUID()
     if (op === 'targets') return targets(api.host)
     if (op === 'botChats') {
       const { chats } = await orca('bot', 'chats', '--bot', data.id)
@@ -429,6 +431,7 @@ export default async function activate(api) {
         'delete_source',
         'claim',
         'reply',
+        'follow_up',
         'decline',
         'dispatch',
         'inspect_run',

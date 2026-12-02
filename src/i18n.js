@@ -8,6 +8,23 @@ export const languages = [
 ]
 
 const chinese = {
+  'Awaiting your reply': '待你回复',
+  'Topics': '议题',
+  'New topic': '新建议题',
+  'Topic title': '议题名称',
+  'Start topic': '发起议题',
+  'Back to topics': '返回议题列表',
+  'No topics yet': '暂无议题',
+  'Cancel': '取消',
+  'General': '默认议题',
+  'Use one line and at most 120 UTF-8 bytes for the topic title.': '议题名称只能有一行，最多 120 个 UTF-8 字节。',
+  'Loading conversation…': '正在读取会话…',
+  'Continue the conversation': '继续对话',
+  '{count} messages': '{count} 条消息',
+  '1 message': '1 条消息',
+  'Time not recorded': '旧版未记录时间',
+  'Show full message': '展开全文',
+  'Show less': '收起全文',
   'Current view: {name}': '当前视图：{name}',
   'Receiver setup': '收件服务准备',
   'Pigeon builds its receiver on this Mac. You need Rust with Cargo and Apple’s Command Line Tools. The first build downloads the dependency versions pinned in Cargo.lock.':

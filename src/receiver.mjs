@@ -28,7 +28,7 @@ function sourceKey() {
     for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
       const path = join(directory, entry.name)
       if (entry.isDirectory()) collect(path)
-      else if (/\.(rs|sql|md|json)$/.test(entry.name)) inputs.push(path)
+      else if (/\.(rs|sql|md|json|sh)$/.test(entry.name)) inputs.push(path)
     }
   }
   collect('src')

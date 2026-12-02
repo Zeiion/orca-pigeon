@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import tempfile
 import uuid
+from conversations import check_conversations
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -29,7 +30,8 @@ def check_initial_schema(home):
     with sqlite3.connect(os.path.join(home, "inbox.sqlite3")) as database:
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert tables == {"boxes", "grants", "messages", "runtime", "friends", "friend_chat"}
+        assert tables == {"boxes", "grants", "messages", "runtime", "friends", "friend_chat",
+                          "request_turns", "friend_topics", "friend_chat_details"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
 
@@ -109,6 +111,7 @@ def check_protocol(opener, origin, box):
         "/v1/exchange": "post",
         "/v1/inboxes/{name}/requests": "post",
         "/v1/requests/{id}": "get",
+        "/v1/requests/{id}/messages": "get",
     }
     assert origin + "/openapi.json" in guide and "example.invalid" not in guide
     assert all(origin + p.replace("{name}", box) in guide for p in paths)
@@ -217,6 +220,7 @@ def exercise(home):
 
         assert "Idempotency-Key" in http("/i/inbox")[1]
         check_reissue(owner, http, host)
+        check_conversations(owner, http, endpoint, home, host)
         owner("box", box="crud", guests=True, guestQuota=2)
         grant = owner("add_ip", box="crud", ip=host, inheritQuota=True, note="original")
         grant_id = grant["id"]
@@ -288,9 +292,9 @@ def exercise(home):
         assert http(receipt, Authorization="Receipt " + str(uuid.uuid4()))[0] == 404
         owner("claim", id=item)
         owner("reply", id=item, answer="收到")
-        assert http(receipt, Authorization="Receipt " + key) == (
-            200, {"id": item, "status": "done", "answer": "收到"},
-        )
+        status, answer = http(receipt, Authorization="Receipt " + key)
+        assert status == 200 and answer.pop("answeredAt") > 0
+        assert answer == {"id": item, "status": "done", "answer": "收到"}
         owner("box", box="inbox", guests=False, target={"kind": "bot", "id": "test"})
         assert http(path, body, **headers)[0] == 403
         grant = owner("invite", auto=True, quota=1, note="receiver test")

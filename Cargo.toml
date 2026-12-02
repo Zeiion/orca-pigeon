@@ -1,6 +1,6 @@
 [package]
 name = "pigeon"
-version = "0.0.2"
+version = "0.0.3"
 license = "MIT"
 description = "A local-network inbox and friend messenger for Orca"
 repository = "https://github.com/Zeiion/orca-pigeon"
@@ -10,6 +10,7 @@ edition = "2024"
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+percent-encoding = "2"
 rcgen = "0.14"
 rusqlite = { version = "0.37", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

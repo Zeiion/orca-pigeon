@@ -29,6 +29,12 @@ import { dateTime, errorText, language, languages, msg } from './i18n'
 import { LabeledInput as Input, LabeledSelect as Select, SmallTitle } from './fields'
 import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
 import { socketAddress, splitAddress } from './network.mjs'
+import {
+  FriendTopics,
+  currentFriendTopic,
+  currentChatBefore,
+  resetFriendTopic,
+} from './friend-topics'
 
 const snapshot = atom(null),
   tab = atom('mailboxView', 'friends', { persist: 'storage' }),
@@ -42,6 +48,9 @@ const newName = atom(''),
   folder = atom(''),
   selected = atom(''),
   reply = atom(''),
+  replyKey = atom(''),
+  threadBefore = atom(null),
+  expandedTurns = atom({}),
   override = atom(null)
 const source = atom(null),
   share = atom(null),
@@ -55,9 +64,7 @@ const sections = atom({})
 const settingsOpen = atom(false),
   addingFriend = atom(false),
   friendId = atom(''),
-  friendInvite = atom(''),
-  chatDraft = atom(''),
-  chatBefore = atom(null)
+  friendInvite = atom('')
 const names = {
   pending: 'Awaiting claim',
   claimed: 'Claimed',
@@ -84,9 +91,13 @@ async function refresh() {
     box = read(mailbox)
   const s = await request('snapshot', {
     box,
-    before: read(before),
+    byActivity: true,
+    activityBefore: read(before),
+    thread: read(selected) || null,
+    threadBefore: read(threadBefore),
     friend: read(friendId) || null,
-    chatBefore: read(chatBefore),
+    topic: currentFriendTopic(),
+    chatBefore: currentChatBefore(),
   })
   if (seq !== revision) return
   if (s.setup) {
@@ -136,12 +147,12 @@ function chooseBox(name) {
   set(findSource, '')
   set(boxQuery, '')
   set(friendId, '')
-  set(chatBefore, null)
-  set(chatDraft, '')
+  resetFriendTopic()
   set(addingFriend, false)
   set(friendInvite, '')
   const row = read(snapshot)?.boxes.find((b) => b.name === name)
-  if (read(snapshot)) patch(snapshot, { messages: [], grants: [] })
+  if (read(snapshot))
+    patch(snapshot, { messages: [], grants: [], topics: [], chat: [], friends: [], thread: null })
   if (row) {
     const draft = boxDraft(row)
     set(config, draft)
@@ -342,14 +353,41 @@ function Settings({ s }) {
   )
 }
 
+function mailStatus(message) {
+  return msg(
+    message.status === 'done' && message.last_author === 'sender'
+      ? 'Awaiting your reply'
+      : names[message.status],
+  )
+}
+
 function Mail({ s }) {
   const rows = s.messages,
-    m = rows.find((row) => row.id === read(selected))
+    thread = s.thread?.message.id === read(selected) ? s.thread : null,
+    m = thread?.message
+  if (read(selected) && !thread) return <Spinner label={msg('Loading conversation…')} />
   if (m) {
+    const ownerActions = ['pending', 'claimed', 'review'].includes(m.status)
     const action = (op, fields = {}) =>
       act(async () => {
         await request(op, { id: m.id, ...fields })
-        if (op !== 'claim') set(selected, '')
+      })
+    const send = () =>
+      act(async () => {
+        const body = read(reply)
+        if (m.status === 'done') {
+          const key = read(replyKey) || (await request('newMessageKey'))
+          if (read(selected) !== m.id || read(reply) !== body) return
+          set(replyKey, key)
+          await request('follow_up', { box: m.box, id: m.id, body, key })
+        } else {
+          await request('reply', { id: m.id, answer: body })
+        }
+        if (read(selected) === m.id) {
+          if (read(reply) === body) set(reply, '')
+          set(replyKey, '')
+          set(threadBefore, null)
+        }
       })
     return (
       <Stack gap="md">
@@ -357,11 +395,29 @@ function Mail({ s }) {
           {msg('Back to inbox')}
         </Button>
         <Row justify="between">
-          <Heading level={3}>{m.note || m.sender}</Heading>
-          <Badge>{msg(names[m.status])}</Badge>
+          <Heading level={3}>{m.topic_title || m.note || m.sender}</Heading>
+          <Badge>{mailStatus(m)}</Badge>
         </Row>
-        <Text>{m.body}</Text>
-        {m.answer && <Text>{m.status === 'review' ? errorText(m.answer) : m.answer}</Text>}
+        <Row wrap gap="sm">
+          {thread.hasOlder && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => act(() => set(threadBefore, thread.entries[0].seq))}
+            >
+              {msg('Older messages')}
+            </Button>
+          )}
+          {read(threadBefore) !== null && (
+            <Button size="sm" variant="ghost" onPress={() => act(() => set(threadBefore, null))}>
+              {msg('Latest messages')}
+            </Button>
+          )}
+        </Row>
+        {thread.entries.map((entry) => (
+          <ConversationTurn key={String(entry.seq)} entry={entry} peer={m.note || m.sender} />
+        ))}
+        {m.status === 'review' && m.answer && <Text muted>{errorText(m.answer)}</Text>}
         {m.tracking && (
           <Text size="xs" muted>
             {'Orca · ' + m.tracking}
@@ -377,51 +433,58 @@ function Mail({ s }) {
             {msg('Review the result')}
           </Button>
         )}
-        {['pending', 'claimed', 'review'].includes(m.status) && (
+        {(ownerActions || m.status === 'done') && (
           <Stack gap="sm">
             <Separator />
             <Textarea
-              label={msg('Your reply')}
+              label={msg(m.status === 'done' ? 'Continue the conversation' : 'Your reply')}
               rows={3}
               value={read(reply)}
-              onChange={(v) => set(reply, v)}
+              onChange={(v) => {
+                set(reply, v)
+                set(replyKey, '')
+              }}
             />
             <Row wrap>
-              <Button
-                disabled={!read(reply).trim()}
-                onPress={() => action('reply', { answer: read(reply) })}
-              >
-                {msg('Reply')}
+              <Button disabled={read(busy) || !read(reply).trim()} onPress={send}>
+                {msg(m.status === 'done' ? 'Send message' : 'Reply')}
               </Button>
               {m.status === 'pending' && (
                 <Button variant="outline" onPress={() => action('claim')}>
                   {msg('Claim')}
                 </Button>
               )}
-              <Button variant="ghost" onPress={() => action('decline', { answer: read(reply) })}>
-                {msg('Decline')}
-              </Button>
-            </Row>
-            <Section title="Send to Orca">
-              <Stack gap="sm">
-                <RoutePicker
-                  value={read(override)}
-                  change={(v) => set(override, v)}
-                  fallback="Use mailbox default"
-                />
-                <Button
-                  variant="outline"
-                  onPress={() =>
-                    act(async () => {
-                      await request('dispatch', { id: m.id, target: checkedTarget(read(override)) })
-                      set(selected, '')
-                    })
-                  }
-                >
-                  {msg('Dispatch request')}
+              {ownerActions && (
+                <Button variant="ghost" onPress={() => action('decline', { answer: read(reply) })}>
+                  {msg('Decline')}
                 </Button>
-              </Stack>
-            </Section>
+              )}
+            </Row>
+            {ownerActions && (
+              <Section title="Send to Orca">
+                <Stack gap="sm">
+                  <RoutePicker
+                    value={read(override)}
+                    change={(v) => set(override, v)}
+                    fallback="Use mailbox default"
+                  />
+                  <Button
+                    variant="outline"
+                    onPress={() =>
+                      act(async () => {
+                        await request('dispatch', {
+                          id: m.id,
+                          target: checkedTarget(read(override)),
+                        })
+                        set(selected, '')
+                      })
+                    }
+                  >
+                    {msg('Dispatch request')}
+                  </Button>
+                </Stack>
+              </Section>
+            )}
           </Stack>
         )}
       </Stack>
@@ -445,20 +508,35 @@ function Mail({ s }) {
             <ListItem
               key={m.id}
               icon="file-text"
-              title={(m.note || m.sender).slice(0, 120)}
-              description={m.body.slice(0, 100)}
-              onPress={() => {
-                set(selected, m.id)
-                set(reply, '')
-                set(override, null)
-              }}
+              title={[m.note || m.sender, m.topic_title].filter(Boolean).join(' · ').slice(0, 160)}
+              description={
+                (m.last_author === 'owner' ? msg('Me') + ' · ' : '') +
+                previewText(m.preview ?? m.body, 88)
+              }
+              onPress={() =>
+                act(() => {
+                  set(selected, m.id)
+                  set(reply, '')
+                  set(replyKey, '')
+                  set(threadBefore, null)
+                  set(expandedTurns, {})
+                  set(override, null)
+                })
+              }
             >
               <Row gap="sm">
                 <Text muted size="xs">
-                  {msg(names[m.status])}
+                  {mailStatus(m)}
                 </Text>
                 <Text muted size="xs">
-                  {dateTime(m.created)}
+                  {m.turn_count > 1
+                    ? msg('{count} messages', { count: m.turn_count })
+                    : msg('1 message')}
+                </Text>
+                <Text muted size="xs">
+                  {m.last_time === null
+                    ? msg('Time not recorded')
+                    : dateTime(m.last_time ?? m.created)}
                 </Text>
               </Row>
             </ListItem>
@@ -472,11 +550,50 @@ function Mail({ s }) {
           </Button>
         )}
         {rows.length === 20 && (
-          <Button variant="ghost" onPress={() => act(() => set(before, rows[rows.length - 1].seq))}>
+          <Button
+            variant="ghost"
+            onPress={() =>
+              act(() => {
+                const last = rows[rows.length - 1]
+                set(before, { time: last.last_time ?? last.created, seq: last.seq })
+              })
+            }
+          >
             {msg('Older requests')}
           </Button>
         )}
       </Row>
+    </Stack>
+  )
+}
+
+function previewText(body, limit) {
+  const line = body.replace(/\s+/g, ' ').trim()
+  return line.length > limit ? line.slice(0, limit).trimEnd() + '…' : line
+}
+
+function ConversationTurn({ entry, peer }) {
+  const open = read(expandedTurns)[entry.seq]
+  const long = entry.body.length > 240 || entry.body.split('\n').length > 4
+  return (
+    <Stack gap="xs">
+      <Separator />
+      <Row justify="between" align="center" wrap>
+        <Text weight="semibold">{entry.author === 'owner' ? msg('Me') : peer}</Text>
+        <Text muted size="xs">
+          {entry.created == null ? msg('Time not recorded') : dateTime(entry.created)}
+        </Text>
+      </Row>
+      <Text>{long && !open ? previewText(entry.body, 180) : entry.body}</Text>
+      {long && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={() => patch(expandedTurns, { [entry.seq]: !open })}
+        >
+          {msg(open ? 'Show less' : 'Show full message')}
+        </Button>
+      )}
     </Stack>
   )
 }
@@ -1013,11 +1130,16 @@ function Friends({ s }) {
     id = read(friendId)
   const friends = s.friends || [],
     peer = friends.find((p) => p.id === id)
+  const displayNames = new Set()
+  const sharedNames = new Set()
+  for (const friend of friends) {
+    if (displayNames.has(friend.name)) sharedNames.add(friend.name)
+    displayNames.add(friend.name)
+  }
   const openChat = (id) => {
     set(friendId, id)
-    set(chatBefore, null)
-    set(chatDraft, '')
-    patch(snapshot, { chat: [] })
+    resetFriendTopic()
+    patch(snapshot, { topics: [], chat: [], chatTopic: null, chatFriend: null })
   }
   if (read(source)) return <Access s={s} />
   if (read(addingFriend))
@@ -1070,100 +1192,21 @@ function Friends({ s }) {
         </Section>
       </Stack>
     )
-  if (peer) {
-    const messages = [...(s.chat || [])].reverse()
-    const disabled = peer.blocked || (peer.expires && peer.expires <= Date.now() / 1000)
+  if (peer)
     return (
-      <Stack gap="md">
-        <Row justify="between" align="center">
-          <Heading level={3}>{peer.name}</Heading>
-          <Button variant="ghost" onPress={() => openChat('')}>
-            {msg('Back to friends')}
-          </Button>
-        </Row>
-        <Row gap="sm" wrap>
-          {messages.length === 50 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => act(() => set(chatBefore, messages[0].seq))}
-            >
-              {msg('Older messages')}
-            </Button>
-          )}
-          {read(chatBefore) && (
-            <Button size="sm" variant="ghost" onPress={() => act(() => set(chatBefore, null))}>
-              {msg('Latest messages')}
-            </Button>
-          )}
-        </Row>
-        {messages.map((m) => (
-          <Stack key={String(m.seq)} gap="xs">
-            <Row gap="sm">
-              <Text weight="semibold">{m.incoming ? peer.name : msg('Me')}</Text>
-              <Text muted size="xs">
-                {dateTime(m.created)}
-              </Text>
-            </Row>
-            <Text>{m.body}</Text>
-            {m.answer && (
-              <Text>
-                {msg('Reply') + ' · ' + (m.status === 'review' ? errorText(m.answer) : m.answer)}
-              </Text>
-            )}
-            <Text muted size="xs">
-              {m.error
-                ? errorText(m.error)
-                : msg(names[m.status] || (m.status === 'sending' ? 'Sending' : 'Send failed'))}
-            </Text>
-            {!m.incoming && m.error && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={read(busy) || !!disabled}
-                onPress={() => act(() => request('friend_retry', { box, id, seq: m.seq }))}
-              >
-                {msg('Retry message')}
-              </Button>
-            )}
-          </Stack>
-        ))}
-        {!messages.length && <Text muted>{msg('No messages yet.')}</Text>}
-        <Textarea
-          label={msg('Message')}
-          rows={2}
-          value={read(chatDraft)}
-          onChange={(v) => set(chatDraft, v)}
-        />
-        <Row gap="sm" wrap>
-          <Button
-            disabled={read(busy) || !!disabled || !read(chatDraft).trim()}
-            onPress={() =>
-              act(async () => {
-                const body = read(chatDraft)
-                await request('friend_send', { box, id, body })
-                if (read(friendId) === id && read(chatDraft) === body) {
-                  set(chatDraft, '')
-                  set(chatBefore, null)
-                }
-              })
-            }
-          >
-            {msg('Send message')}
-          </Button>
-          <Button
-            variant="ghost"
-            onPress={() => {
-              const row = s.grants.find((r) => r.id === id)
-              if (row) editSource(row)
-            }}
-          >
-            {msg('Friend permissions')}
-          </Button>
-        </Row>
-      </Stack>
+      <FriendTopics
+        peer={peer}
+        s={s}
+        box={box}
+        act={act}
+        request={request}
+        back={() => openChat('')}
+        permissions={() => {
+          const row = s.grants.find((r) => r.id === id)
+          if (row) editSource(row)
+        }}
+      />
     )
-  }
   return (
     <Stack gap="md">
       <Row gap="sm" wrap>
@@ -1180,7 +1223,7 @@ function Friends({ s }) {
           {friends.map((p) => (
             <ListItem
               key={p.id}
-              title={p.name}
+              title={sharedNames.has(p.name) ? p.name + ' · ' + p.id.slice(0, 8) : p.name}
               description={
                 p.blocked
                   ? msg('Disabled')

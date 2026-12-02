@@ -10,8 +10,8 @@
   "screenshots": [
     {
       "path": "assets/screenshots/friend-chat.png",
-      "alt": "A Pigeon conversation showing messages and replies between two colleagues.",
-      "caption": "Accept one invitation and chat in both directions."
+      "alt": "A friend's list of titled topics alongside the messages, replies and timestamps in one topic.",
+      "caption": "Start a new topic with the same friend and keep its conversation history together."
     },
     {
       "path": "assets/screenshots/inbox.png",
@@ -24,7 +24,7 @@
       "caption": "Choose where trusted requests go when they arrive."
     }
   ],
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "A LAN messenger and agent inbox for Orca. Invite a teammate to chat peer-to-peer, or send a task over HTTP and follow its receipt while a person, bot or agent handles it.",
   "license": "MIT",
   "engines": {
