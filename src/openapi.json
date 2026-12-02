@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pigeon Inbox API",
-    "version": "0.0.1",
+    "version": "0.0.2",
     "description": "Send messages and read their receipts. An ordinary client can exchange an invite for a bearer token. Two Pigeon inboxes can use the same kind of invite to pair for two-way messaging. Each inbox owner sets their own incoming quotas and dispatch policy. The service fills in servers with the address used to read this document."
   },
   "servers": [{ "url": "/" }],

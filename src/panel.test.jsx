@@ -274,7 +274,13 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
   const view = await mount(panel, { host })
   try {
     await view.press({ label: '信箱设置' })
-    await view.press({ label: '展开邀请与访问来源' })
+    const accessHeader = (state) => ({ type: 'ListItem', text: new RegExp('邀请与访问来源\\s*' + state) })
+    assert.equal(view.find(accessHeader('已收起')).props.icon, 'next')
+    for (const title of ['信箱设置', '语言', '访客投递', '未持凭证的请求', '默认接待', '接待方式']) {
+      assert.equal(view.find({ type: 'Text', text: title }).props.size, 'xs')
+    }
+    await view.press(accessHeader('已收起'))
+    assert.equal(view.find(accessHeader('已展开')).props.icon, 'expand')
     await view.select({ label: '分享网口' }, v6)
     await view.select({ label: '分享协议' }, 'http')
     await view.press({ text: '创建邀请' })
@@ -287,8 +293,9 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
       view.find({ label: '一次性邀请链接' }).props.code,
       'http://[fd00::32]:9469/i/inbox#invite=' + 'b'.repeat(32),
     )
-    await view.press({ label: '收起分享地址' })
-    await view.press({ label: '展开分享地址' })
+    await view.press({ type: 'ListItem', text: /分享地址\s*已展开/ })
+    assert.ok(!view.find({ label: '分享网口' }))
+    await view.press({ type: 'ListItem', text: /分享地址\s*已收起/ })
     assert.equal(
       view.find({ label: '投递地址（POST）' }).props.code,
       'http://[fd00::32]:9469/v1/inboxes/inbox/requests',
@@ -357,7 +364,7 @@ test('manage a source from the list, including search and cancelling a deletion'
   const view = await mount(panel, { host })
   try {
     await view.press({ label: '信箱设置' })
-    await view.press({ label: '展开邀请与访问来源' })
+    await view.press({ type: 'ListItem', text: /邀请与访问来源\s*已收起/ })
     await view.press({ text: '新增来源' })
     await view.type({ label: 'IP 地址' }, '10.0.0.12')
     await view.type({ label: '私人备注' }, '测试来源')

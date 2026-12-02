@@ -15,8 +15,6 @@ import {
   Badge,
   Toolbar,
   Link,
-  Select,
-  Input,
   Textarea,
   Switch,
   Separator,
@@ -28,6 +26,7 @@ import {
   Spinner,
 } from 'orca'
 import { dateTime, errorText, language, languages, msg } from './i18n'
+import { LabeledInput as Input, LabeledSelect as Select, SmallTitle } from './fields'
 import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
 import { socketAddress, splitAddress } from './network.mjs'
 
@@ -184,16 +183,19 @@ function Section({ title, defaultOpen = false, children }) {
   const open = read(sections)[title] ?? defaultOpen
   return (
     <Stack gap="sm">
-      <Row justify="between" align="center">
-        <Heading level={3}>{msg(title)}</Heading>
-        <IconButton
-          variant="ghost"
-          size="sm"
-          icon={open ? 'collapse' : 'expand'}
-          label={(open ? msg('Collapse ') : msg('Expand ')) + msg(title)}
+      <List label={msg(title)}>
+        <ListItem
+          icon={open ? 'expand' : 'next'}
           onPress={() => patch(sections, { [title]: !open })}
-        />
-      </Row>
+        >
+          <Row justify="between" align="center" gap="sm">
+            <SmallTitle>{msg(title)}</SmallTitle>
+            <Text size="xs" muted>
+              {msg(open ? 'Expanded' : 'Collapsed')}
+            </Text>
+          </Row>
+        </ListItem>
+      </List>
       {open && children}
     </Stack>
   )
@@ -207,7 +209,7 @@ function Settings({ s }) {
   if (!c) return <Spinner label={msg('Loading mailbox settings')} />
   return (
     <Stack gap="md">
-      <Heading level={3}>{msg('Guest requests')}</Heading>
+      <SmallTitle>{msg('Guest requests')}</SmallTitle>
       <Select
         label={msg('Requests without a credential')}
         value={c.guests ? 'allow' : 'deny'}
@@ -232,7 +234,7 @@ function Settings({ s }) {
         </Stack>
       )}
       <Separator />
-      <Heading level={3}>{msg('Default routing')}</Heading>
+      <SmallTitle>{msg('Default routing')}</SmallTitle>
       <RoutePicker value={c.target} change={(target) => patch(config, { target })} />
       <Button
         disabled={read(busy)}
@@ -715,9 +717,9 @@ function Sources({ s, endpoint }) {
     return (
       <Stack gap="sm">
         <Row justify="between" align="center">
-          <Heading level={3}>
+          <SmallTitle>
             {editing ? msg('Edit source') : isIp ? msg('Add source') : msg('Create invitation')}
-          </Heading>
+          </SmallTitle>
           <Button size="sm" variant="ghost" onPress={() => set(source, null)}>
             {msg('Back to list')}
           </Button>
@@ -868,7 +870,7 @@ function Sources({ s, endpoint }) {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
-        <Heading level={3}>{msg('Access sources')}</Heading>
+        <SmallTitle>{msg('Access sources')}</SmallTitle>
         <Button size="sm" variant="outline" onPress={() => newSource('ip')}>
           {msg('Add source')}
         </Button>
@@ -942,7 +944,7 @@ function Access({ s }) {
         {form.kind === 'invite' && !endpoint && s.service.online && (
           <Stack gap="sm">
             <Separator />
-            <Heading level={3}>{msg('Sharing address')}</Heading>
+            <SmallTitle>{msg('Sharing address')}</SmallTitle>
             <ShareNetwork s={s} showLinks={false} />
           </Stack>
         )}
@@ -952,7 +954,7 @@ function Access({ s }) {
     return (
       <Stack gap="sm">
         <Row justify="between" align="center">
-          <Heading level={3}>{msg('Change the address on an invitation')}</Heading>
+          <SmallTitle>{msg('Change the address on an invitation')}</SmallTitle>
           <Button size="sm" variant="ghost" onPress={() => set(existingInvite, null)}>
             {msg('Back to list')}
           </Button>
@@ -986,7 +988,7 @@ function Access({ s }) {
     <Stack gap="md">
       <Stack gap="sm">
         <Row justify="between" align="center">
-          <Heading level={3}>{msg('Share an invitation')}</Heading>
+          <SmallTitle>{msg('Share an invitation')}</SmallTitle>
           <Button size="sm" variant="outline" icon="link" onPress={() => newSource('invite')}>
             {msg('Create invitation')}
           </Button>
@@ -1316,7 +1318,7 @@ export default function Panel() {
       </Stack>
       {read(settingsOpen) && (
         <Stack gap="sm">
-          <Heading level={2}>{msg('Mailbox settings')}</Heading>
+          <SmallTitle>{msg('Mailbox settings')}</SmallTitle>
           <Select
             label={msg('Language')}
             value={read(language)}

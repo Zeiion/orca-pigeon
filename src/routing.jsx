@@ -1,4 +1,5 @@
-import { atom, read, set, plugin, Stack, Row, Input, Select, Text, IconButton, Spinner } from 'orca'
+import { atom, read, set, plugin, Stack, Row, Text, IconButton, Spinner } from 'orca'
+import { LabeledInput as Input, LabeledSelect as Select } from './fields'
 import { errorText, msg } from './i18n'
 
 export const request = (op, data = {}) =>
