@@ -423,7 +423,9 @@ export default async function activate(api) {
       ![
         'box',
         'invite',
+        'read_invite',
         'reissue_invite',
+        'delete_invitation',
         'friend_send',
         'friend_retry',
         'access',

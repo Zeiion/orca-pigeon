@@ -27,6 +27,26 @@ CREATE TABLE IF NOT EXISTS source_routes (
     PRIMARY KEY (box, id)
 );
 
+-- The owner can reopen an unused link. Remote handlers authenticate against grants.invite.
+CREATE TABLE IF NOT EXISTS invitation_links (
+    box TEXT NOT NULL,
+    id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    origin TEXT,
+    PRIMARY KEY (box, id)
+);
+
+CREATE TRIGGER IF NOT EXISTS clear_replaced_link AFTER UPDATE OF invite ON grants
+WHEN NEW.invite IS NOT OLD.invite
+BEGIN
+    DELETE FROM invitation_links WHERE box=OLD.box AND id=OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS clear_deleted_link AFTER DELETE ON grants
+BEGIN
+    DELETE FROM invitation_links WHERE box=OLD.box AND id=OLD.id;
+END;
+
 CREATE TRIGGER IF NOT EXISTS delete_source_route AFTER DELETE ON grants
 BEGIN
     DELETE FROM source_routes WHERE box=OLD.box AND id=OLD.id;

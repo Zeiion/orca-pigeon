@@ -30,7 +30,7 @@ def check_initial_schema(home):
     with sqlite3.connect(os.path.join(home, "inbox.sqlite3")) as database:
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert tables == {"boxes", "grants", "source_routes", "messages", "runtime", "friends", "friend_chat",
+        assert tables == {"boxes", "grants", "source_routes", "invitation_links", "messages", "runtime", "friends", "friend_chat",
                           "request_turns", "friend_topics", "friend_chat_details", "unread_messages"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
@@ -126,13 +126,18 @@ def check_protocol(opener, origin, box):
 def check_reissue(owner, http, host):
     box = "reissue"
     owner("box", box=box, guests=False)
-    first = owner("invite", box=box, note="teammate", quota=1, auto=True)
+    first = owner("invite", box=box, note="teammate", quota=1, auto=True, origin="http://[::1]:9469")
     source = {"box": box, "id": first["id"]}
+    assert owner("read_invite", **source) == first
+    assert first["origin"] == "http://[::1]:9469"
+    snap = owner("snapshot", box=box)
+    assert first["code"] not in json.dumps(snap) and snap["grants"][0]["unpaired_invitation"]
 
     def exchange(invite):
         return http("/v1/exchange", {"code": invite["code"]})
 
     second = owner("reissue_invite", **source)
+    assert owner("read_invite", **source) == second
     assert second["id"] == first["id"] and second["invite_tag"] != first["invite_tag"]
     assert exchange(first)[0] == 403
     old_auth = {"Authorization": "Bearer " + exchange(second)[1]["token"]}
@@ -146,7 +151,7 @@ def check_reissue(owner, http, host):
     assert http(receipt, **old_auth)[0] == 200
     after = owner("snapshot", box=box)["grants"]
     assert len(after) == 1 and after[0]["invite_tag"] in [r["invite_tag"] for r in invitations]
-    assert after == [dict(before[0], invite_tag=after[0]["invite_tag"])]
+    assert after == [dict(before[0], invite_tag=after[0]["invite_tag"], link_saved=1)]
     results = [exchange(invite) for invite in invitations]
     assert sorted(status for status, _ in results) == [200, 403]
     token = next(response["token"] for status, response in results if status == 200)
@@ -172,6 +177,26 @@ def check_reissue(owner, http, host):
     rejected(source)
     owner("access", **source, expires=1)
     rejected(source)
+
+    pending = owner("invite", box=box)
+    ref = {"box": box, "id": pending["id"]}
+    changed = owner("reissue_invite", **ref)
+    for op, data in [
+        ("delete_invitation", {**ref, "invite_tag": pending["invite_tag"]}),
+        ("read_invite", {"box": "inbox", "id": pending["id"]}),
+        ("read_invite", source),
+        ("delete_invitation", {"box": box, "id": ip_id}),
+    ]:
+        try:
+            owner(op, **data)
+        except AssertionError as error:
+            assert "error" in str(error)
+        else:
+            raise AssertionError(f"Unexpected success for {op}")
+    assert owner("read_invite", **ref) == changed
+    owner("delete_invitation", **ref, invite_tag=changed["invite_tag"])
+    assert exchange(changed)[0] == 403
+    assert not any(r["id"] == pending["id"] for r in owner("snapshot", box=box)["grants"])
 
 
 def check_sender_routes(owner, http, host):

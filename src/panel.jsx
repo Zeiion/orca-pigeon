@@ -56,6 +56,8 @@ const source = atom(null),
   share = atom(null),
   sourcePage = atom(0),
   findSource = atom(''),
+  invitePage = atom(0),
+  findInvite = atom(''),
   boxQuery = atom('')
 const shareIp = atom(''),
   shareProtocol = atom(''),
@@ -166,6 +168,8 @@ function chooseBox(name) {
   set(source, null)
   set(share, null)
   set(sourcePage, 0)
+  set(invitePage, 0)
+  set(findInvite, '')
   set(existingInvite, null)
   set(findSource, '')
   set(boxQuery, '')
@@ -800,13 +804,14 @@ function newSource(kind) {
   })
 }
 
-function editSource(row) {
+function editSource(row, invitation = false) {
   const custom = row.route_target ? JSON.parse(row.route_target) : null
   const mailboxTarget = savedMailboxTarget()
   if (mailboxTarget) void prepareRoute(mailboxTarget)
   if (custom) void prepareRoute(custom)
   set(source, {
     ...row,
+    invitation,
     kind: row.id.startsWith('ip:') ? 'ip' : 'invite',
     quota: String(row.quota),
     expires: row.expires ? new Date(row.expires * 1000).toISOString().slice(0, 10) : '',
@@ -822,6 +827,7 @@ function sourceStatus(r) {
   if (r.expires && r.expires <= Date.now() / 1000) return msg('Expired')
   if (r.redeemed && r.invite_tag) return msg('Replacement invite pending')
   if (!r.id.startsWith('ip:') && !r.redeemed) return msg('Invitation pending')
+  if (r.unpaired_invitation && r.redeemed) return msg('Credential redeemed')
   return r.trusted ? msg('Trusted') : msg('Guest')
 }
 
@@ -831,7 +837,8 @@ function canIssueInvite(row) {
 
 function InviteLink({ s, endpoint, sourceId }) {
   const shown = read(share)
-  if (!endpoint || !shown || shown.box !== read(mailbox) || (sourceId && sourceId !== shown.id))
+  const origin = shown?.origin || endpoint?.origin
+  if (!origin || !shown || shown.box !== read(mailbox) || (sourceId && sourceId !== shown.id))
     return null
   if (shown.id) {
     const row = s.grants.find((r) => r.id === shown.id)
@@ -840,15 +847,17 @@ function InviteLink({ s, endpoint, sourceId }) {
   return (
     <CodeView
       label={msg('One-time invitation link')}
-      code={endpoint.origin + '/i/' + shown.box + (shown.query || '') + '#invite=' + shown.code}
+      code={origin + '/i/' + shown.box + (shown.query || '') + '#invite=' + shown.code}
       wrap
     />
   )
 }
 
-function Sources({ s, endpoint }) {
+function Sources({ s, endpoint, invitationsOnly = false }) {
   const form = read(source),
     box = read(mailbox)
+  const search = invitationsOnly ? findInvite : findSource
+  const pageNumber = invitationsOnly ? invitePage : sourcePage
   if (form) {
     const editing = !!form.id,
       isIp = form.kind === 'ip',
@@ -869,18 +878,22 @@ function Sources({ s, endpoint }) {
         if (editing) await request('access', { ...data, id: form.id })
         else if (isIp) await request('add_ip', { ...data, ip: form.ip.trim() })
         else {
-          const grant = await request('invite', data)
+          const grant = await request('invite', { ...data, origin: endpoint.origin })
           set(share, { ...grant, box })
         }
         set(source, null)
-        if (!editing) set(findSource, '')
-        set(sourcePage, 0)
+        if (!editing) set(search, '')
+        set(pageNumber, 0)
       })
     return (
       <Stack gap="sm">
         <Row justify="between" align="center">
           <SmallTitle>
-            {editing ? msg('Edit source') : isIp ? msg('Add source') : msg('Create invitation')}
+            {editing
+              ? msg(form.invitation ? 'Manage invitation' : 'Edit source')
+              : isIp
+                ? msg('Add source')
+                : msg('Create invitation')}
           </SmallTitle>
           <Button size="sm" variant="ghost" onPress={() => set(source, null)}>
             {msg('Back to list')}
@@ -890,29 +903,59 @@ function Sources({ s, endpoint }) {
           <Stack gap="xs">
             <Text>{isIp ? form.id.slice(3) : msg('Invitation credential') + ' · ' + form.id}</Text>
             <Text muted size="xs">
-              {msg('Requests sent: {count}', { count: form.used })}
+              {[
+                form.invitation && current && sourceStatus(current),
+                msg('Requests sent: {count}', { count: current?.used ?? form.used }),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           </Stack>
         ) : (
-          <Select
-            label={msg('Source type')}
-            value={form.kind}
-            options={[
-              { value: 'ip', label: msg('IP address') },
-              { value: 'invite', label: msg('Invitation credential') },
-            ]}
-            onChange={newSource}
-          />
+          !invitationsOnly && (
+            <Select
+              label={msg('Source type')}
+              value={form.kind}
+              options={[
+                { value: 'ip', label: msg('IP address') },
+                { value: 'invite', label: msg('Invitation credential') },
+              ]}
+              onChange={newSource}
+            />
+          )
         )}
         {editing && !isIp && (
           <Stack gap="xs">
+            {current?.link_saved &&
+              canIssueInvite(current) &&
+              (current.link_origin || endpoint) && (
+                <Button
+                  variant="outline"
+                  icon="link"
+                  disabled={read(busy)}
+                  onPress={() =>
+                    act(async () => {
+                      const grant = await request('read_invite', { box, id: form.id })
+                      if (read(mailbox) === box) set(share, { ...grant, box })
+                    })
+                  }
+                >
+                  {msg('Show invitation link')}
+                </Button>
+              )}
+            <InviteLink s={s} endpoint={endpoint} sourceId={form.id} />
             <Button
               variant="outline"
               icon="refresh"
               disabled={read(busy) || !endpoint || !canIssueInvite(current)}
               onPress={() =>
                 act(async () => {
-                  const grant = await request('reissue_invite', { box, id: form.id })
+                  const grant = await request('reissue_invite', {
+                    box,
+                    id: form.id,
+                    origin: endpoint.origin,
+                  })
+                  if (read(source)?.id === form.id) patch(source, { invite_tag: grant.invite_tag })
                   set(share, { ...grant, box })
                 })
               }
@@ -928,7 +971,11 @@ function Sources({ s, endpoint }) {
                       'The old link expires immediately. Existing credentials work until your colleague redeems the new link.',
                     )}
             </Text>
-            <InviteLink s={s} endpoint={endpoint} sourceId={form.id} />
+            {current?.invite_tag && !current.link_saved && canIssueInvite(current) && (
+              <Text muted size="xs">
+                {msg('This older invitation still works. Regenerate it if you need a copy.')}
+              </Text>
+            )}
           </Stack>
         )}
         {isIp && !editing && (
@@ -978,7 +1025,7 @@ function Sources({ s, endpoint }) {
             onPress={save}
           >
             {editing
-              ? msg('Save source permissions')
+              ? msg(form.invitation ? 'Save invitation' : 'Save source permissions')
               : isIp
                 ? msg('Add IP source')
                 : msg('Generate invitation link')}
@@ -989,7 +1036,7 @@ function Sources({ s, endpoint }) {
               variant="ghost"
               onPress={() => patch(source, { confirming: true })}
             >
-              {msg('Delete source')}
+              {msg(form.invitation ? 'Delete invitation' : 'Delete source')}
             </Button>
           )}
         </Row>
@@ -999,7 +1046,10 @@ function Sources({ s, endpoint }) {
           </Text>
         )}
         {editing && form.confirming && (
-          <Callout tone="warning" title={msg('Delete this source?')}>
+          <Callout
+            tone="warning"
+            title={msg(form.invitation ? 'Delete this invitation?' : 'Delete this source?')}
+          >
             <Text>
               {isIp
                 ? msg(
@@ -1015,7 +1065,15 @@ function Sources({ s, endpoint }) {
                 disabled={read(busy)}
                 onPress={() =>
                   act(async () => {
-                    await request('delete_source', { id: form.id, box })
+                    if (form.invitation) {
+                      await request('delete_invitation', {
+                        id: form.id,
+                        box,
+                        invite_tag: form.invite_tag ?? null,
+                      })
+                    } else {
+                      await request('delete_source', { id: form.id, box })
+                    }
                     const shown = read(share)
                     if (shown && (!shown.id || shown.id === form.id)) set(share, null)
                     set(source, null)
@@ -1033,30 +1091,37 @@ function Sources({ s, endpoint }) {
       </Stack>
     )
   }
-  const query = read(findSource).trim().toLowerCase()
-  const rows = s.grants.filter((r) => !query || (r.note + ' ' + r.id).toLowerCase().includes(query))
-  const page = Math.min(read(sourcePage), Math.max(0, Math.ceil(rows.length / 20) - 1))
+  const all = invitationsOnly ? s.grants.filter((r) => r.unpaired_invitation) : s.grants
+  const query = read(search).trim().toLowerCase()
+  const rows = all.filter((r) => !query || (r.note + ' ' + r.id).toLowerCase().includes(query))
+  const page = Math.min(read(pageNumber), Math.max(0, Math.ceil(rows.length / 20) - 1))
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
-        <SmallTitle>{msg('Access sources')}</SmallTitle>
-        <Button size="sm" variant="outline" onPress={() => newSource('ip')}>
-          {msg('Add source')}
-        </Button>
+        <SmallTitle>
+          {invitationsOnly
+            ? msg('Sent invitations ({count})', { count: all.length })
+            : msg('Access sources')}
+        </SmallTitle>
+        {!invitationsOnly && (
+          <Button size="sm" variant="outline" onPress={() => newSource('ip')}>
+            {msg('Add source')}
+          </Button>
+        )}
       </Row>
-      {s.grants.length > 0 && (
+      {(invitationsOnly ? all.length > 8 || query : all.length > 0) ? (
         <Input
-          label={msg('Search sources')}
+          label={msg(invitationsOnly ? 'Search invitations' : 'Search sources')}
           placeholder={msg('Note, IP address, or source ID')}
-          value={read(findSource)}
+          value={read(search)}
           onChange={(v) => {
-            set(findSource, v)
-            set(sourcePage, 0)
+            set(search, v)
+            set(pageNumber, 0)
           }}
         />
-      )}
+      ) : null}
       {rows.length ? (
-        <List label={msg('Source list')}>
+        <List label={msg(invitationsOnly ? 'Sent invitations' : 'Source list')}>
           {rows.slice(page * 20, (page + 1) * 20).map((r) => {
             const ip = r.id.startsWith('ip:') ? r.id.slice(3) : null
             const label = r.note || ip || msg('Invite ') + r.id.slice(0, 8)
@@ -1065,11 +1130,14 @@ function Sources({ s, endpoint }) {
                 key={r.id}
                 title={label.slice(0, 120)}
                 description={[
-                  ip && r.note ? ip : ip ? msg('IP address') : msg('Invitation credential'),
+                  !invitationsOnly &&
+                    (ip && r.note ? ip : ip ? msg('IP address') : msg('Invitation credential')),
                   sourceStatus(r),
                   r.used + '/' + (r.quota < 0 ? msg('unlimited') : r.quota),
-                ].join(' · ')}
-                onPress={() => editSource(r)}
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                onPress={() => editSource(r, invitationsOnly)}
               />
             )
           })}
@@ -1077,12 +1145,18 @@ function Sources({ s, endpoint }) {
       ) : (
         <EmptyState
           icon="link"
-          title={s.grants.length ? msg('No matching sources') : msg('No access sources yet')}
+          title={
+            invitationsOnly
+              ? msg('No matching invitations')
+              : all.length
+                ? msg('No matching sources')
+                : msg('No access sources yet')
+          }
         />
       )}
       {rows.length > 20 && (
         <Row gap="sm">
-          <Button variant="ghost" disabled={page === 0} onPress={() => set(sourcePage, page - 1)}>
+          <Button variant="ghost" disabled={page === 0} onPress={() => set(pageNumber, page - 1)}>
             {msg('Previous page')}
           </Button>
           <Text muted size="xs">
@@ -1091,7 +1165,7 @@ function Sources({ s, endpoint }) {
           <Button
             variant="ghost"
             disabled={(page + 1) * 20 >= rows.length}
-            onPress={() => set(sourcePage, page + 1)}
+            onPress={() => set(pageNumber, page + 1)}
           >
             {msg('Next page')}
           </Button>
@@ -1101,7 +1175,7 @@ function Sources({ s, endpoint }) {
   )
 }
 
-function Access({ s }) {
+function Access({ s, invitationsOnly = false }) {
   const box = read(mailbox),
     endpoint = selectedEndpoint(s.service),
     form = read(source),
@@ -1109,7 +1183,7 @@ function Access({ s }) {
   if (form)
     return (
       <Stack gap="md">
-        <Sources s={s} endpoint={endpoint} />
+        <Sources s={s} endpoint={endpoint} invitationsOnly={invitationsOnly} />
         {form.kind === 'invite' && !endpoint && s.service.online && (
           <Stack gap="sm">
             <Separator />
@@ -1193,7 +1267,7 @@ function Friends({ s }) {
     resetFriendTopic()
     patch(snapshot, { topics: [], chat: [], chatTopic: null, chatFriend: null })
   }
-  if (read(source)) return <Access s={s} />
+  if (read(source)) return <Access s={s} invitationsOnly />
   if (read(addingFriend))
     return (
       <Stack gap="sm">
@@ -1259,6 +1333,7 @@ function Friends({ s }) {
         }}
       />
     )
+  const hasInvitations = s.grants.some((r) => r.unpaired_invitation)
   return (
     <Stack gap="md">
       <Row gap="sm" wrap>
@@ -1288,14 +1363,17 @@ function Friends({ s }) {
           ))}
         </List>
       ) : (
-        <EmptyState
-          icon="link"
-          title={msg('No friends yet')}
-          description={msg(
-            'Invite a colleague or accept their invitation to start a conversation.',
-          )}
-        />
+        !hasInvitations && (
+          <EmptyState
+            icon="link"
+            title={msg('No friends yet')}
+            description={msg(
+              'Invite a colleague or accept their invitation to start a conversation.',
+            )}
+          />
+        )
       )}
+      {hasInvitations && <Sources s={s} endpoint={selectedEndpoint(s.service)} invitationsOnly />}
     </Stack>
   )
 }

@@ -113,6 +113,8 @@ def check_contact(peer, friend):
     snapshot = peer.call("snapshot")
     assert [f["id"] for f in snapshot["friends"]] == [friend], snapshot["friends"]
     assert [g["id"] for g in snapshot["grants"]] == [friend], snapshot["grants"]
+    assert not snapshot["grants"][0]["unpaired_invitation"] and not snapshot["grants"][0]["link_saved"]
+    assert "error" in peer.request("delete_invitation", id=friend, invite_tag=None)
 
 
 def exercise(root):

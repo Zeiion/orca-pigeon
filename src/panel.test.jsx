@@ -387,7 +387,11 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
           return { id: 'test-invite', code: 'b'.repeat(32), invite_tag: 'first' }
         }
         if (op === 'reissue_invite') {
-          assert.deepEqual(data, { box: 'inbox', id: 'test-invite' })
+          assert.deepEqual(data, {
+            box: 'inbox',
+            id: 'test-invite',
+            origin: 'http://[fd00::32]:9469',
+          })
           grants[0].invite_tag = 'second'
           return { id: 'test-invite', code: 'c'.repeat(32), invite_tag: 'second' }
         }
@@ -468,6 +472,108 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
     assert.equal(view.find({ label: '一次性邀请链接' }).props.code, reissued)
     await view.press({ text: '返回列表' })
     assert.equal(view.find({ label: '一次性邀请链接' }).props.code, reissued)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('manage sent invitations from Friends after reopening the panel', async () => {
+  const endpoint = { ip: '10.0.0.4', origin: 'http://10.0.0.4:9469', protocol: 'http' }
+  const grants = [
+    { id: 'ip:10.0.0.5', note: 'IP visitor' },
+    { id: 'paired', note: 'Jules' },
+  ]
+  let code = 'a'.repeat(32)
+  let online = true
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        const grant = grants.find((r) => r.id === 'issued')
+        const link = () => ({
+          id: 'issued',
+          code,
+          invite_tag: grant.invite_tag,
+          origin: grant.link_origin,
+        })
+        switch (op) {
+          case 'snapshot':
+            return {
+              boxes: [{ name: 'inbox' }],
+              grants,
+              messages: [],
+              friends: [{ id: 'paired', name: 'Jules' }],
+              interfaces: [],
+              service: {
+                online,
+                primary: endpoint.ip,
+                preferredProtocol: 'http',
+                endpoints: online ? [endpoint] : [],
+              },
+            }
+          case 'invite':
+            grants.push({
+              ...data,
+              id: 'issued',
+              used: 0,
+              unpaired_invitation: 1,
+              link_saved: 1,
+              link_origin: data.origin,
+              invite_tag: 'first',
+            })
+            return { id: 'issued', code, invite_tag: 'first' }
+          case 'read_invite':
+            return link()
+          case 'access':
+            Object.assign(grant, data)
+            return {}
+          case 'reissue_invite':
+            code = 'b'.repeat(32)
+            grant.invite_tag = 'replacement'
+            return link()
+          case 'delete_invitation':
+            assert.deepEqual(data, { box: 'inbox', id: 'issued', invite_tag: 'replacement' })
+            grants.splice(grants.indexOf(grant), 1)
+            return {}
+          default:
+            throw Error(op)
+        }
+      },
+    },
+  })
+  let view = await mount(panel, { host })
+  try {
+    await view.press({ text: 'Create invitation' })
+    await view.type({ label: 'Private note' }, 'Design')
+    await view.press({ text: 'Generate invitation link' })
+    assert.ok(view.find({ label: 'Sent invitations' }))
+    assert.ok(view.find({ label: 'Design' }))
+    assert.ok(!view.find({ label: 'IP visitor' }))
+  } finally {
+    await view.unmount()
+  }
+  online = false
+  view = await mount(panel, { host })
+  try {
+    await view.press({ label: 'Design' })
+    await view.press({ text: 'Show invitation link' })
+    const url = () => view.find({ label: 'One-time invitation link' }).props.code
+    assert.equal(url(), endpoint.origin + '/i/inbox#invite=' + code)
+    assert.ok(view.find({ text: 'Regenerate invitation link' }).disabled)
+    online = true
+    await view.type({ label: 'Private note' }, 'Design team', { replace: true })
+    await view.press({ text: 'Save invitation' })
+    await view.press({ label: 'Design team' })
+    await view.press({ text: 'Regenerate invitation link' })
+    assert.equal(url(), endpoint.origin + '/i/inbox#invite=' + 'b'.repeat(32))
+    await view.press({ text: 'Delete invitation' })
+    await view.press({ text: 'Cancel deletion' })
+    assert.equal(grants.length, 3)
+    await view.press({ text: 'Delete invitation' })
+    await view.press({ text: 'Confirm deletion' })
+    assert.ok(!view.find({ label: 'Design team' }))
+    assert.ok(view.find({ label: 'Jules' }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
   } finally {

@@ -91,6 +91,32 @@ fn target(v: &Value) -> Result<Option<String>> {
     Ok(Some(v.to_string()))
 }
 
+fn save_invitation_link(
+    db: &Connection,
+    name: &str,
+    id: &str,
+    code: &str,
+    digest: &str,
+    origin: Option<&str>,
+) -> Result<Value> {
+    if let Some(origin) = origin {
+        let address = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"));
+        ensure!(
+            address
+                .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+                .is_some_and(|a| a.port() != 0),
+            "分享地址无效"
+        );
+    }
+    db.execute(
+        "INSERT INTO invitation_links(box,id,code,origin) VALUES(?,?,?,?)",
+        params![name, id, code, origin],
+    )?;
+    Ok(json!({"id":id,"code":code,"invite_tag":&digest[..16],"origin":origin}))
+}
+
 pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     use rusqlite::TransactionBehavior::Immediate;
     let tx = db.transaction_with_behavior(Immediate)?;
@@ -122,7 +148,13 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             out = json!({
                 "unread": tx.query_row("SELECT count(*) FROM unread_messages WHERE box=?", [name], |r| r.get::<_,i64>(0))?,
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
-                "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,r.target AS route_target,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box LEFT JOIN source_routes r USING(box,id) WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
+                "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,r.target AS route_target,
+                    CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,
+                    g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag,
+                    l.id IS NOT NULL AS link_saved,l.origin AS link_origin,f.id IS NULL AND g.id NOT GLOB 'ip:*' AS unpaired_invitation
+                    FROM grants g JOIN boxes b ON b.name=g.box LEFT JOIN source_routes r USING(box,id)
+                    LEFT JOIN invitation_links l USING(box,id) LEFT JOIN friends f USING(box,id)
+                    WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
                 "messages":messages,
                 "service":rows(&tx,"SELECT key,value FROM runtime",[])?,
                 "friends":rows(&tx,"SELECT f.id,coalesce(nullif(g.note,''),f.name) AS name,g.blocked,g.expires,
@@ -197,6 +229,15 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             tx.execute("INSERT INTO boxes(name,guests,target,guest_quota) VALUES(?1,?2,?3,coalesce(?4,2))
                 ON CONFLICT(name) DO UPDATE SET guests=excluded.guests,target=excluded.target,guest_quota=coalesce(?4,boxes.guest_quota)",params![name,v["guests"]==true,target(&v["target"])?,quota])?;
         }
+        "read_invite" => {
+            out = tx.query_row(
+                "SELECT l.code,substr(g.invite,1,16),l.origin FROM invitation_links l JOIN grants g USING(box,id)
+                 WHERE l.box=? AND l.id=? AND g.invite IS NOT NULL AND g.blocked=0
+                 AND (g.expires=0 OR g.expires>unixepoch())",
+                params![name,field(v,"id")?],
+                |r| Ok(json!({"id":id,"code":r.get::<_,String>(0)?,"invite_tag":r.get::<_,String>(1)?,"origin":r.get::<_,Option<String>>(2)?})),
+            ).context("没有可查看的有效邀请链接")?;
+        }
         "reissue_invite" => {
             let id = field(v, "id")?;
             ensure!(!id.starts_with("ip:"), "仅邀请来源可重新生成链接");
@@ -210,7 +251,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 )? == 1,
                 "邀请来源不存在、已禁用或已过期"
             );
-            out = json!({"id":id, "code":code, "invite_tag":&digest[..16]});
+            out = save_invitation_link(&tx, name, id, &code, &digest, v["origin"].as_str())?;
         }
         "invite" | "access" | "add_ip" => {
             ensure!(
@@ -263,7 +304,14 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 let code = secret();
                 let digest = hash(&code);
                 tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![source_id,name,note,digest,auto,quota,expiry])?;
-                out = json!({"code":code,"id":source_id,"invite_tag":&digest[..16]});
+                out = save_invitation_link(
+                    &tx,
+                    name,
+                    &source_id,
+                    &code,
+                    &digest,
+                    v["origin"].as_str(),
+                )?;
             } else {
                 let id = &source_id;
                 let quota = if id.starts_with("ip:") && v["inheritQuota"] == true {
@@ -306,6 +354,17 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                     params![name, source_id],
                 )?;
             }
+        }
+        "delete_invitation" => {
+            ensure!(
+                tx.execute(
+                    "DELETE FROM grants WHERE box=?1 AND id=?2 AND id NOT GLOB 'ip:*'
+                AND substr(invite,1,16) IS ?3
+                AND NOT EXISTS(SELECT 1 FROM friends WHERE box=?1 AND id=?2)",
+                    params![name, field(v, "id")?, v["invite_tag"].as_str()]
+                )? == 1,
+                "邀请状态已变化，请返回列表重新打开"
+            );
         }
         "delete_source" => {
             ensure!(
