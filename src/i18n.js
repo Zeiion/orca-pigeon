@@ -8,6 +8,7 @@ export const languages = [
 ]
 
 const chinese = {
+  '{count} unread': '{count} 条未读',
   'Awaiting your reply': '待你回复',
   'Topics': '议题',
   'New topic': '新建议题',

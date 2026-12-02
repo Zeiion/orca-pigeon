@@ -281,7 +281,7 @@ async function targets(host) {
 export default async function activate(api) {
   stopped = false
   let recovered = false
-  let online
+  let lastStatus
   let language = await api.storage.get('language')
   let listener = await api.storage.get('listener')
   async function initializeReceiver() {
@@ -319,19 +319,19 @@ export default async function activate(api) {
         .finally(() => {
           friendTick = null
         })
-    if (s.online !== online) {
+    const chinese = language === 'zh-CN'
+    const receiving = s.online ? (chinese ? '收件中' : 'Receiving') : (chinese ? '已停止' : 'Stopped')
+    const status = s.unread ? (chinese ? s.unread + ' 条未读' : s.unread + ' unread') : receiving
+    const tooltip = s.unread ? status + ' · ' + receiving : receiving
+    if (tooltip !== lastStatus) {
       await api.host.call('statusBar.update', {
         id: 'mail',
-        text:
-          language === 'zh-CN'
-            ? s.online
-              ? 'Pigeon · 收件中'
-              : 'Pigeon · 已停止'
-            : s.online
-              ? 'Pigeon · Receiving'
-              : 'Pigeon · Stopped',
+        text: 'Pigeon · ' + status,
+        tooltip: 'Pigeon · ' + tooltip,
+        icon: s.unread ? 'bell' : 'activity',
+        tone: s.unread ? 'danger' : 'neutral',
       })
-      online = s.online
+      lastStatus = tooltip
     }
     if (!tick && !stopped)
       tick = cycle()
@@ -347,7 +347,7 @@ export default async function activate(api) {
     if (op === 'language') {
       language = data.language === 'zh-CN' ? 'zh-CN' : 'en'
       await api.storage.set('language', language)
-      online = undefined
+      lastStatus = undefined
       return {}
     }
     if (op === 'newMessageKey') return randomUUID()
@@ -432,6 +432,7 @@ export default async function activate(api) {
         'claim',
         'reply',
         'follow_up',
+        'mark_read',
         'decline',
         'dispatch',
         'inspect_run',

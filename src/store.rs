@@ -103,7 +103,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 let cursor = &v["activityBefore"];
                 rows(
                     &tx,
-                    "SELECT * FROM inbox_conversations WHERE box=?
+                    "SELECT c.*,(SELECT count(*) FROM unread_messages u WHERE u.request_id=c.id) AS unread FROM inbox_conversations c WHERE box=?
                     AND (coalesce(last_time,created),seq)<(?,?)
                     ORDER BY coalesce(last_time,created) DESC,seq DESC LIMIT 20",
                     params![
@@ -115,16 +115,18 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             } else {
                 rows(
                     &tx,
-                    "SELECT * FROM inbox_conversations WHERE box=? AND seq<? ORDER BY seq DESC LIMIT 20",
+                    "SELECT c.*,(SELECT count(*) FROM unread_messages u WHERE u.request_id=c.id) AS unread FROM inbox_conversations c WHERE box=? AND seq<? ORDER BY seq DESC LIMIT 20",
                     params![name, v["before"].as_i64().unwrap_or(i64::MAX)],
                 )?
             };
             out = json!({
+                "unread": tx.query_row("SELECT count(*) FROM unread_messages WHERE box=?", [name], |r| r.get::<_,i64>(0))?,
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
                 "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,g.used,g.blocked,g.expires,g.token IS NOT NULL AS redeemed,substr(g.invite,1,16) AS invite_tag FROM grants g JOIN boxes b ON b.name=g.box WHERE g.box=? ORDER BY g.rowid DESC",[name])?,
                 "messages":messages,
                 "service":rows(&tx,"SELECT key,value FROM runtime",[])?,
                 "friends":rows(&tx,"SELECT f.id,coalesce(nullif(g.note,''),f.name) AS name,g.blocked,g.expires,
+                    (SELECT count(*) FROM unread_topic_messages u WHERE u.box=f.box AND u.sender=f.id) AS unread,
                     (SELECT body FROM friend_chat WHERE box=f.box AND friend=f.id ORDER BY seq DESC LIMIT 1) AS last_body
                     FROM friends f JOIN grants g ON g.box=f.box AND g.id=f.id WHERE f.box=? AND f.out_token IS NOT NULL
                     ORDER BY coalesce((SELECT max(seq) FROM friend_chat WHERE box=f.box AND friend=f.id),0) DESC,f.name",[name])?,
@@ -138,7 +140,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 if let Some(message) = selected.first() {
                     let mut entries = rows(
                         &tx,
-                        "SELECT seq,author,body,created FROM conversation_entries
+                        "SELECT seq,author,body,created,(SELECT ticket FROM unread_messages WHERE ticket='mail:'||e.request_id||':'||e.seq) AS unread_ticket FROM conversation_entries e
                         WHERE request_id=? AND seq<? ORDER BY seq DESC LIMIT 9",
                         params![request_id, v["threadBefore"].as_i64().unwrap_or(i64::MAX)],
                     )?;
@@ -352,6 +354,16 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 params![next, answer, id],
             )?;
         }
+        "mark_read" => {
+            let tickets = v["tickets"].as_array().context("Missing read tickets")?;
+            ensure!(
+                tickets.len() <= 50 && tickets.iter().all(Value::is_string),
+                "Invalid read tickets"
+            );
+            let changed=tx.execute("DELETE FROM unread_messages WHERE box=? AND ticket IN (SELECT value FROM json_each(?))",
+                params![name, v["tickets"].to_string()])?;
+            out = json!({"changed":changed});
+        }
         "pulse" => {
             tx.execute(
                 "INSERT OR REPLACE INTO runtime SELECT 'worker',unixepoch() WHERE EXISTS(SELECT 1 FROM runtime WHERE key='instance')",
@@ -359,7 +371,9 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             )?;
             let online: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime WHERE key='instance')
                 AND EXISTS(SELECT 1 FROM runtime WHERE key='alive' AND CAST(value AS INTEGER)>unixepoch()-6)", [], |r| r.get(0))?;
-            out = json!({"online":online});
+            let unread: i64 =
+                tx.query_row("SELECT count(*) FROM unread_messages", [], |r| r.get(0))?;
+            out = json!({"online":online,"unread":unread});
         }
         "next" => {
             // A single flight per target workspace also serializes shared bot/chat targets.

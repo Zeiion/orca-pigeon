@@ -15,7 +15,7 @@ import {
   Textarea,
   Spinner,
 } from 'orca'
-import { LabeledInput, SmallTitle } from './fields'
+import { LabeledInput, SmallTitle, UnreadBadge } from './fields'
 import { dateTime, errorText, msg } from './i18n'
 
 const page = atom(null)
@@ -152,6 +152,7 @@ export function FriendTopics({ peer, s, box, back, permissions, act, request }) 
                 onPress={() => act(() => open(topic))}
               >
                 <Row gap="sm" wrap>
+                  <UnreadBadge count={topic.unread} />
                   <Text size="xs" muted>
                     {topic.count === 1
                       ? msg('1 message')

@@ -282,7 +282,8 @@ pub fn topics(tx: &Connection, name: &str, friend: &str) -> Result<Vec<Value>> {
             SELECT *,count(*) OVER (PARTITION BY topic) AS count,
                 row_number() OVER (PARTITION BY topic ORDER BY latest DESC,seq DESC) AS rank FROM events
         )
-        SELECT topic AS id,coalesce(t.title,'') AS title,r.last_body,r.latest AS created,r.count
+        SELECT topic AS id,coalesce(t.title,'') AS title,r.last_body,r.latest AS created,r.count,
+            (SELECT count(*) FROM unread_topic_messages u WHERE u.box=?1 AND u.sender=?2 AND u.topic=r.topic) AS unread
         FROM ranked r LEFT JOIN friend_topics t ON t.box=?1 AND t.friend=?2 AND t.id=r.topic
         WHERE rank=1 ORDER BY r.latest DESC,r.seq DESC",
         params![name,friend],
@@ -298,8 +299,9 @@ pub fn topic_chat(
 ) -> Result<Vec<Value>> {
     let (topic, _) = topic_fields(topic, "")?;
     rows(tx,
-        "SELECT seq,topic,incoming,body,created,error,status,answer,answer_created
-        FROM friend_topic_entries WHERE box=? AND friend=? AND topic=? AND seq<? ORDER BY seq DESC LIMIT 51",
+        "SELECT e.seq,e.topic,e.incoming,e.body,e.created,e.error,e.status,e.answer,e.answer_created,u.ticket AS unread_ticket
+        FROM friend_topic_entries e LEFT JOIN unread_topic_messages u ON u.chat_seq=e.seq
+        WHERE e.box=? AND e.friend=? AND e.topic=? AND e.seq<? ORDER BY e.seq DESC LIMIT 51",
         params![name,friend,topic,before],
     )
 }

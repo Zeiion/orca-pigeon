@@ -197,3 +197,39 @@ BEGIN
         AND appended.incoming=1 AND appended.msg_key='turn:' || NEW.seq
     WHERE m.id=NEW.request_id;
 END;
+
+-- A single incoming message can appear in the inbox and in a friend topic.
+CREATE TABLE IF NOT EXISTS unread_messages (
+    ticket TEXT PRIMARY KEY,
+    box TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    request_id TEXT,
+    incoming INTEGER NOT NULL,
+    chat_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS unread_by_chat ON unread_messages(box,sender,incoming,chat_key);
+CREATE INDEX IF NOT EXISTS unread_by_request ON unread_messages(request_id);
+
+CREATE TRIGGER IF NOT EXISTS unread_incoming AFTER INSERT ON messages
+BEGIN
+    INSERT INTO unread_messages VALUES('mail:'||NEW.id||':0',NEW.box,NEW.sender,NEW.id,1,NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS unread_followup AFTER INSERT ON request_turns WHEN NEW.author='sender'
+BEGIN
+    INSERT INTO unread_messages SELECT 'mail:'||m.id||':'||(NEW.seq+1),m.box,m.sender,m.id,1,'turn:'||NEW.seq
+    FROM messages m WHERE m.id=NEW.request_id;
+END;
+CREATE TRIGGER IF NOT EXISTS unread_friend_answer AFTER UPDATE OF answer ON friend_chat
+WHEN NEW.incoming=0 AND length(NEW.answer)>0 AND coalesce(OLD.answer,'')=''
+BEGIN
+    INSERT INTO unread_messages VALUES('answer:'||NEW.seq,NEW.box,NEW.friend,NULL,0,NEW.msg_key);
+END;
+CREATE TRIGGER IF NOT EXISTS unread_remove_friend AFTER DELETE ON friends
+BEGIN
+    DELETE FROM unread_messages WHERE box=OLD.box AND sender=OLD.id AND incoming=0;
+END;
+CREATE VIEW IF NOT EXISTS unread_topic_messages AS
+    SELECT u.ticket,u.box,u.sender,c.seq AS chat_seq,coalesce(d.topic,'general') AS topic
+    FROM unread_messages u JOIN friend_chat c
+        ON c.box=u.box AND c.friend=u.sender AND c.incoming=u.incoming AND c.msg_key=u.chat_key
+    LEFT JOIN friend_chat_details d ON d.seq=c.seq;

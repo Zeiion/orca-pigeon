@@ -31,7 +31,7 @@ def check_initial_schema(home):
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables == {"boxes", "grants", "messages", "runtime", "friends", "friend_chat",
-                          "request_turns", "friend_topics", "friend_chat_details"}
+                          "request_turns", "friend_topics", "friend_chat_details", "unread_messages"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
 

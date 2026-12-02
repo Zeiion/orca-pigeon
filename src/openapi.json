@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pigeon Inbox API",
-    "version": "0.0.3",
+    "version": "0.0.4",
     "description": "Send requests, read the first answer and continue the conversation under the same request ID. Ordinary clients can exchange an invite for a bearer token. Paired inboxes use a stable friend identity and can group requests into titled topics with separate histories. Each owner sets the incoming quota and routing policy for that friend across all topics. The service fills in servers with the address used to read this document."
   },
   "servers": [{ "url": "/" }],

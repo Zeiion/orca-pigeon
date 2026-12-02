@@ -251,6 +251,69 @@ test('read and continue an answered inbox conversation, including older undated 
   }
 })
 
+test('opening a visible conversation clears only its displayed unread messages', async () => {
+  const message = {
+    id: 'letter',
+    sender: 'Visitor',
+    body: 'Hello',
+    created: 1700000000,
+    status: 'pending',
+  }
+  const entry = {
+    seq: 0,
+    author: 'sender',
+    created: message.created,
+    body: message.body,
+    unread_ticket: 'first',
+  }
+  const seen = []
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'mark_read') {
+          assert.deepEqual(data, { box: 'inbox', tickets: [entry.unread_ticket] })
+          seen.push(...data.tickets)
+          entry.unread_ticket = null
+          return { changed: 1 }
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox' }],
+          friends: [],
+          grants: [],
+          interfaces: [],
+          service: { online: true },
+          unread: entry.unread_ticket ? 1 : 0,
+          messages: [message],
+          thread: data.thread ? { message, entries: [entry], hasOlder: false } : null,
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ text: 'Inbox' })
+    assert.equal(view.find({ type: 'Badge', text: '1 unread' }).props.tone, 'danger')
+    assert.deepEqual(seen, [])
+    await view.press({ label: 'Visitor' })
+    assert.deepEqual(seen, ['first'])
+    assert.ok(!view.find({ text: '1 unread' }))
+    await view.setVisible(false)
+    entry.unread_ticket = 'second'
+    await view.post('pigeon.refresh', {})
+    assert.deepEqual(seen, ['first'])
+    await view.setVisible(true)
+    await view.press({ label: 'Mailbox settings' })
+    await view.post('pigeon.refresh', {})
+    assert.deepEqual(seen, ['first'])
+    await view.press({ label: 'Close settings' })
+    await view.post('pigeon.refresh', {})
+    assert.deepEqual(seen, ['first', 'second'])
+  } finally {
+    await view.unmount()
+  }
+})
+
 test('accept a friend invitation and show remote diagnostics in English', async () => {
   const link = 'http://10.0.0.3/i/inbox#invite=' + 'a'.repeat(32)
   let peer

@@ -44,6 +44,14 @@ def check_conversations(owner, http, endpoint, home, host):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda _: send(), range(2)))
     assert sorted(r[0] for r in results) == [200, 201] and results[0][1] == results[1][1]
+    snapshot = owner("snapshot", box=box, thread=mid)
+    assert snapshot["unread"] == snapshot["messages"][0]["unread"] == 2
+    unread = [entry["unread_ticket"] for entry in snapshot["thread"]["entries"] if entry["unread_ticket"]]
+    # A different mailbox, a stale snapshot, or a repeated acknowledgement cannot clear a new turn.
+    assert owner("mark_read", box="inbox", tickets=unread)["changed"] == 0
+    assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 1
+    assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 0
+    assert owner("snapshot", box=box)["unread"] == 1
     assert http(history, {"body": "Different"}, **auth, **next_key)[0] == 409
     assert (
         http(history, {"body": "Over quota"}, **auth, **{"Idempotency-Key": str(uuid.uuid4())})[0] == 429

@@ -29,6 +29,8 @@ Outgoing messages are saved locally. If the peer is offline, its inbox is full, 
 
 ## Receive from an HTTP client or agent
 
+New incoming messages and replies appear in red on Orca’s bottom status bar. Open the conversation or friend topic to clear the messages on that page. The inbox and the friend view share one read state. Earlier history starts as read when upgrading.
+
 Open an answered request in **Inbox** to continue the conversation under its original request ID. Each turn identifies the speaker. New replies include their time, and older replies without a timestamp show **Time not recorded**. Long messages expand in place. The original receipt keeps the first answer. The resumable Bash watcher in the shared guide reads the full history and prints further owner replies, including after `done`. A decline closes that request to new messages.
 
 Share the guide for the selected address, for example `/i/inbox` for the default inbox. It includes the marketplace and pairing steps, current guest policy, runnable curl examples and the OpenAPI 3.1 definition at `/openapi.json`. The guide is available in English and Simplified Chinese.

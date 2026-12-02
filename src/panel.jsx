@@ -26,7 +26,7 @@ import {
   Spinner,
 } from 'orca'
 import { dateTime, errorText, language, languages, msg } from './i18n'
-import { LabeledInput as Input, LabeledSelect as Select, SmallTitle } from './fields'
+import { LabeledInput as Input, LabeledSelect as Select, SmallTitle, UnreadBadge } from './fields'
 import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
 import { socketAddress, splitAddress } from './network.mjs'
 import {
@@ -86,6 +86,7 @@ function boxDraft(row) {
 }
 
 let revision = 0
+let panelVisible
 async function refresh() {
   const seq = ++revision,
     box = read(mailbox)
@@ -108,15 +109,37 @@ async function refresh() {
   const row = s.boxes.find((b) => b.name === box)
   if (!read(config) && row) set(config, boxDraft(row))
   set(snapshot, s)
+  if (!panelVisible || !read(panelVisible) || read(settingsOpen) || read(mailbox) !== box) return
+  let displayed = []
+  if (read(tab) === 'mail' && read(selected) && read(selected) === s.thread?.message.id) {
+    displayed = s.thread.entries
+  } else if (
+    read(tab) === 'friends' &&
+    !read(source) &&
+    !read(addingFriend) &&
+    read(friendId) &&
+    read(friendId) === s.chatFriend &&
+    currentFriendTopic() &&
+    currentFriendTopic() === s.chatTopic
+  ) {
+    displayed = s.chat || []
+  }
+  const tickets = displayed.map((entry) => entry.unread_ticket).filter(Boolean)
+  if (tickets.length) {
+    const result = await request('mark_read', { box, tickets })
+    if (result.changed && seq === revision) await refresh()
+  }
 }
 
 export function setup(ctx) {
+  panelVisible = ctx.visible
   const reload = () => {
     if (read(ctx.visible)) return refresh().catch((e) => set(error, e.message))
   }
   ctx.subscriptions.push(plugin.on('pigeon.refresh', reload))
   void refresh().catch((e) => set(error, e.message))
   return () => {
+    panelVisible = null
     revision++
   }
 }
@@ -525,6 +548,7 @@ function Mail({ s }) {
               }
             >
               <Row gap="sm">
+                <UnreadBadge count={m.unread} />
                 <Text muted size="xs">
                   {mailStatus(m)}
                 </Text>
@@ -1230,7 +1254,9 @@ function Friends({ s }) {
                   : (p.last_body || msg('Start a conversation')).slice(0, 100)
               }
               onPress={() => act(() => openChat(p.id))}
-            />
+            >
+              <UnreadBadge count={p.unread} />
+            </ListItem>
           ))}
         </List>
       ) : (
@@ -1317,6 +1343,7 @@ export default function Panel() {
           <Row gap="xs" align="center">
             <Image src="assets/pigeon.png" alt="" size="xs" fit="contain" />
             <Heading level={2}>{msg('Pigeon mailbox')}</Heading>
+            <UnreadBadge count={s?.unread} />
           </Row>
           <Row gap="xs" align="center">
             {s && (

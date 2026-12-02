@@ -21,19 +21,21 @@ WORKER = """
 import { createInterface } from 'node:readline'
 import activate, { deactivate } from './src/worker.mjs'
 
-let handle
+let handle, statusBar
 await activate({
   storage: { get: async () => undefined },
   panels: { handle: (_, fn) => { handle = fn }, post: async () => {} },
-  host: { call: async (op) => {
+  host: { call: async (op, data) => {
     if (op !== 'statusBar.update') throw Error('Unexpected host call ' + op)
+    statusBar = data
   } },
   log: console.error,
 })
 try {
   for await (const line of createInterface({ input: process.stdin })) {
     try {
-      console.log(JSON.stringify({ result: await handle(JSON.parse(line)) }))
+      const req = JSON.parse(line)
+      console.log(JSON.stringify({ result: req.op === 'test_status' ? statusBar ?? null : await handle(req) }))
     } catch (error) {
       console.log(JSON.stringify({ error: error.message }))
     }
@@ -149,6 +151,16 @@ def exercise(root):
             assert len(history) == 2 and peer.call("snapshot", friend=friend)["chat"] == history
             grouped = peer.call("snapshot", friend=friend, topic="general")
             assert [t["id"] for t in grouped["topics"]] == ["general"]
+            assert grouped["unread"] == grouped["friends"][0]["unread"] == grouped["topics"][0]["unread"] == 2
+            tickets = [r["unread_ticket"] for r in grouped["chat"]]
+            assert len(set(tickets)) == 2 and all(tickets)
+            deadline = time.monotonic() + 10
+            while not (status := peer.call("test_status")) or status["tone"] != "danger":
+                assert time.monotonic() < deadline
+                time.sleep(.1)
+            assert status["icon"] == "bell" and status["text"] == "Pigeon · 2 unread"
+            peer.call("mark_read", tickets=tickets)
+            assert peer.call("snapshot")["unread"] == peer.call("snapshot")["messages"][0]["unread"] == 0
             assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]
         bob.call("friend_send", id=alice_id, body="Over quota")
         assert bob.wait_for(alice_id, "Over quota", "failed")["error"] == "quota_exhausted"
