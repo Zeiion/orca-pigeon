@@ -128,6 +128,29 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     let mut out = json!({});
     match op {
         "clear_data" => crate::data::clear(&tx, v)?,
+        "set_notification" => {
+            let enabled = v["enabled"]
+                .as_bool()
+                .context("Expected a notification switch value")?;
+            match field(v, "key")? {
+                "unreadDot" => {
+                    tx.execute(
+                        "UPDATE notification_settings SET unread_dot=? WHERE id=1",
+                        [enabled],
+                    )?;
+                }
+                "desktop" => {
+                    tx.execute(
+                        "UPDATE notification_settings SET desktop=? WHERE id=1",
+                        [enabled],
+                    )?;
+                    if !enabled {
+                        tx.execute("DELETE FROM pending_notifications", [])?;
+                    }
+                }
+                _ => bail!("Unknown notification setting"),
+            }
+        }
         "snapshot" => {
             let messages = if v["byActivity"] == true {
                 let cursor = &v["activityBefore"];
@@ -150,6 +173,8 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 )?
             };
             out = json!({
+                "notifications": tx.query_row("SELECT unread_dot, desktop FROM notification_settings WHERE id=1", [], |r|
+                    Ok(json!({"unreadDot":r.get::<_,bool>(0)?, "desktop":r.get::<_,bool>(1)?})))?,
                 "unread": tx.query_row("SELECT count(*) FROM unread_messages WHERE box=?", [name], |r| r.get::<_,i64>(0))?,
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
                 "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,r.target AS route_target,
@@ -461,7 +486,17 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 AND EXISTS(SELECT 1 FROM runtime WHERE key='alive' AND CAST(value AS INTEGER)>unixepoch()-6)", [], |r| r.get(0))?;
             let unread: i64 =
                 tx.query_row("SELECT count(*) FROM unread_messages", [], |r| r.get(0))?;
-            out = json!({"online":online,"unread":unread});
+            let unread_dot: bool = tx.query_row(
+                "SELECT unread_dot FROM notification_settings WHERE id=1",
+                [],
+                |r| r.get(0),
+            )?;
+            let newly_unread = if v["takeNew"].as_bool() == Some(true) {
+                tx.execute("DELETE FROM pending_notifications", [])?
+            } else {
+                0
+            };
+            out = json!({"online":online,"unread":unread,"unreadDot":unread_dot,"newUnread":newly_unread});
         }
         "next" => {
             // A single flight per target workspace also serializes shared bot/chat targets.

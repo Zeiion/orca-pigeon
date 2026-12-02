@@ -22,12 +22,17 @@ import { createInterface } from 'node:readline'
 import activate, { deactivate } from './src/worker.mjs'
 
 let handle, statusBar
+const notices = []
 await activate({
   storage: { get: async () => undefined },
   panels: { handle: (_, fn) => { handle = fn }, post: async () => {} },
   host: { call: async (op, data) => {
-    if (op !== 'statusBar.update') throw Error('Unexpected host call ' + op)
-    statusBar = data
+    if (op === 'notifications.show') {
+      notices.push(data)
+      return { delivered: true }
+    }
+    if (op === 'statusBar.update') { statusBar = data; return { ok: true } }
+    throw Error('Unexpected host call ' + op)
   } },
   log: console.error,
 })
@@ -35,7 +40,9 @@ try {
   for await (const line of createInterface({ input: process.stdin })) {
     try {
       const req = JSON.parse(line)
-      console.log(JSON.stringify({ result: req.op === 'test_status' ? statusBar ?? null : await handle(req) }))
+      const result = req.op === 'test_status' ? statusBar ?? null :
+        req.op === 'test_notices' ? notices : await handle(req)
+      console.log(JSON.stringify({ result }))
     } catch (error) {
       console.log(JSON.stringify({ error: error.message }))
     }
@@ -122,6 +129,7 @@ def exercise(root):
         addresses = [urlsplit(peer.origin).netloc for peer in (alice, bob)]
         for peer in (alice, bob):
             peer.call("box", guests=False)
+        bob.call("set_notification", key="unreadDot", enabled=False)
         invitation = alice.call("invite", quota=1)
         link = f"{alice.origin}/i/alice#invite={invitation['code']}"
         bob_id = invitation["id"]  # Alice's local ID for Bob.
@@ -146,8 +154,19 @@ def exercise(root):
             assert sender.wait_for(contact, body, "done")["answer"] == answer
             assert receiver.wait_for(source, body, "done")["answer"] == answer
         histories = [p.call("snapshot", friend=f)["chat"] for p, f in ((alice, bob_id), (bob, alice_id))]
+        for peer in (alice, bob):
+            deadline = time.monotonic() + 10
+            while sum(int(n["body"].split()[0]) for n in peer.call("test_notices")) < 2:
+                assert time.monotonic() < deadline
+                time.sleep(.1)
+            notices = peer.call("test_notices")
+            assert sum(int(n["body"].split()[0]) for n in notices) == 2
+            assert all(n["title"] == "Pigeon" and n["body"] in ("1 new message", "2 new messages") for n in notices)
+        assert bob.call("test_status")["tone"] == "neutral"
 
     with running_pair(root, addresses) as (alice, bob):
+        assert bob.call("snapshot")["notifications"] == {"desktop": True, "unreadDot": False}
+        bob.call("set_notification", key="unreadDot", enabled=True)
         for peer, friend, history in ((alice, bob_id, histories[0]), (bob, alice_id, histories[1])):
             check_contact(peer, friend)
             assert len(history) == 2 and peer.call("snapshot", friend=friend)["chat"] == history
@@ -160,7 +179,8 @@ def exercise(root):
             while not (status := peer.call("test_status")) or status["tone"] != "danger":
                 assert time.monotonic() < deadline
                 time.sleep(.1)
-            assert status["icon"] == "bell" and status["text"] == "Pigeon · 2 unread"
+            assert status["icon"] == "bell" and status["text"] == "Pigeon ● 2 unread"
+            assert peer.call("test_notices") == []
             peer.call("mark_read", tickets=tickets)
             assert peer.call("snapshot")["unread"] == peer.call("snapshot")["messages"][0]["unread"] == 0
             assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]

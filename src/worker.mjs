@@ -287,7 +287,9 @@ export default async function activate(api) {
   let listener = await api.storage.get('listener')
   async function initializeReceiver() {
     await admin('friend_profile', { name: deviceName })
-    if (listener?.autoStart && !(await admin('pulse')).online)
+    // Backlog belongs on the badge. Only arrivals during this session should make a banner.
+    const state = await admin('pulse', { takeNew: true })
+    if (listener?.autoStart && !state.online)
       await start(listener, (e) => api.log(e)).catch((e) => api.log(e.message))
   }
   if (receiverSetup().state === 'ready') await initializeReceiver()
@@ -313,24 +315,33 @@ export default async function activate(api) {
   }
   async function poll() {
     if (stopped || receiverSetup().state !== 'ready') return
-    const s = await admin('pulse')
+    const s = await admin('pulse', { takeNew: true })
+    if (stopped) return
+    const chinese = language === 'zh-CN'
+    if (s.newUnread) {
+      const body = chinese ? `收到 ${s.newUnread} 条新消息` :
+        s.newUnread === 1 ? '1 new message' : `${s.newUnread} new messages`
+      api.host.call('notifications.show', { title: 'Pigeon', body })
+        .then(({ delivered }) => { if (!delivered) api.log('Desktop notification was not delivered') })
+        .catch((e) => api.log(e.message))
+    }
     if (s.online && !friendTick && !stopped && !clearing)
       friendTick = deliverFriends(admin)
         .catch((e) => api.log(e.message))
         .finally(() => {
           friendTick = null
         })
-    const chinese = language === 'zh-CN'
     const receiving = s.online ? (chinese ? '收件中' : 'Receiving') : (chinese ? '已停止' : 'Stopped')
-    const status = s.unread ? (chinese ? s.unread + ' 条未读' : s.unread + ' unread') : receiving
-    const tooltip = s.unread ? status + ' · ' + receiving : receiving
+    const showDot = s.unreadDot && s.unread > 0
+    const status = showDot ? (chinese ? s.unread + ' 条未读' : s.unread + ' unread') : receiving
+    const tooltip = showDot ? status + ' · ' + receiving : receiving
     if (tooltip !== lastStatus) {
       await api.host.call('statusBar.update', {
         id: 'mail',
-        text: 'Pigeon · ' + status,
+        text: (showDot ? 'Pigeon ● ' : 'Pigeon · ') + status,
         tooltip: 'Pigeon · ' + tooltip,
-        icon: s.unread ? 'bell' : 'activity',
-        tone: s.unread ? 'danger' : 'neutral',
+        icon: showDot ? 'bell' : 'activity',
+        tone: showDot ? 'danger' : 'neutral',
       })
       lastStatus = tooltip
     }
@@ -448,6 +459,7 @@ export default async function activate(api) {
         'reply',
         'follow_up',
         'mark_read',
+        'set_notification',
         'decline',
         'dispatch',
         'inspect_run',

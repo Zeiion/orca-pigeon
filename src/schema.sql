@@ -263,6 +263,25 @@ CREATE TABLE IF NOT EXISTS unread_messages (
 CREATE INDEX IF NOT EXISTS unread_by_chat ON unread_messages(box,sender,incoming,chat_key);
 CREATE INDEX IF NOT EXISTS unread_by_request ON unread_messages(request_id);
 
+CREATE TABLE IF NOT EXISTS notification_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    unread_dot INTEGER NOT NULL DEFAULT 1,
+    desktop INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO notification_settings(id) VALUES(1);
+
+-- Keep only arrivals that are still unread and have yet to be announced.
+CREATE TABLE IF NOT EXISTS pending_notifications (ticket TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS queue_notification AFTER INSERT ON unread_messages
+WHEN (SELECT desktop FROM notification_settings WHERE id=1)
+BEGIN
+    INSERT INTO pending_notifications VALUES(NEW.ticket);
+END;
+CREATE TRIGGER IF NOT EXISTS cancel_notification AFTER DELETE ON unread_messages
+BEGIN
+    DELETE FROM pending_notifications WHERE ticket=OLD.ticket;
+END;
+
 CREATE TRIGGER IF NOT EXISTS unread_incoming AFTER INSERT ON messages
 BEGIN
     INSERT INTO unread_messages VALUES('mail:'||NEW.id||':0',NEW.box,NEW.sender,NEW.id,1,NEW.id);

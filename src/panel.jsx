@@ -1680,6 +1680,29 @@ export default function Panel() {
           )}
           {read(settingsOpen) ? (
             <Stack gap="md">
+              <Section title="Notifications">
+                <Switch
+                  label={msg('Show unread dot in status bar')}
+                  checked={s.notifications?.unreadDot ?? true}
+                  disabled={read(busy)}
+                  onChange={(enabled) =>
+                    act(() => request('set_notification', { key: 'unreadDot', enabled }))
+                  }
+                />
+                <Switch
+                  label={msg('Show desktop notifications for new messages')}
+                  checked={s.notifications?.desktop ?? true}
+                  disabled={read(busy)}
+                  onChange={(enabled) =>
+                    act(() => request('set_notification', { key: 'desktop', enabled }))
+                  }
+                />
+                <Text muted size="xs">
+                  {msg(
+                    'Applies to all mailboxes on this device. Your system controls where banners appear.',
+                  )}
+                </Text>
+              </Section>
               <Section title="Invitations and access">
                 <Access s={s} />
               </Section>

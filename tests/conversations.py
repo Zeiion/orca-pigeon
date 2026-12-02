@@ -15,6 +15,7 @@ def check_conversations(owner, http, endpoint, home, host):
     box = "threads"
     owner("box", box=box, guests=True, guestQuota=2)
     path = f"/v1/inboxes/{box}/requests"
+    owner("pulse", takeNew=True)
     key = str(uuid.uuid4())
     _, message = http(path, {"body": "Opening"}, **{"Idempotency-Key": key})
     mid = message["id"]
@@ -27,6 +28,7 @@ def check_conversations(owner, http, endpoint, home, host):
     assert http(history)[0] == 401 and http(history, **bearer)[0] == 404
     assert http(history + "?after=-2", **auth)[0] == 400
     owner("reply", id=mid, answer="First answer")
+    assert owner("pulse", takeNew=True)["newUnread"] == 1
     first = http(history, **auth)[1]
     assert [(e["author"], e["body"]) for e in first["messages"]] == [
         ("sender", "Opening"),
@@ -52,6 +54,8 @@ def check_conversations(owner, http, endpoint, home, host):
     assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 1
     assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 0
     assert owner("snapshot", box=box)["unread"] == 1
+    assert owner("pulse", takeNew=True)["newUnread"] == 1
+    assert owner("pulse", takeNew=True)["newUnread"] == 0
     assert http(history, {"body": "Different"}, **auth, **next_key)[0] == 409
     assert (
         http(history, {"body": "Over quota"}, **auth, **{"Idempotency-Key": str(uuid.uuid4())})[0] == 429

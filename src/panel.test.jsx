@@ -479,6 +479,47 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
   }
 })
 
+test('save the unread dot and desktop notification switches independently', async () => {
+  const notifications = { unreadDot: true, desktop: true }
+  const host = mockHost({
+    requests: {
+      pigeon({ op, data }) {
+        if (op === 'set_notification') {
+          notifications[data.key] = data.enabled
+          return {}
+        }
+        assert.equal(op, 'snapshot')
+        return {
+          boxes: [{ name: 'inbox' }],
+          friends: [],
+          grants: [],
+          messages: [],
+          interfaces: [],
+          notifications: { ...notifications },
+          service: { online: false },
+        }
+      },
+    },
+  })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ label: 'Mailbox settings' })
+    await view.press({ type: 'ListItem', text: /Notifications\s*Collapsed/ })
+    const dot = { label: 'Show unread dot in status bar' }
+    const desktop = { label: 'Show desktop notifications for new messages' }
+    assert.equal(view.find(dot).props.checked, true)
+    await view.toggle(desktop)
+    assert.deepEqual(notifications, { unreadDot: true, desktop: false })
+    await view.toggle(dot)
+    await view.toggle(desktop)
+    assert.equal(view.find(dot).props.checked, false)
+    assert.equal(view.find(desktop).props.checked, true)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
 test('export data and confirm the intended scope before clearing history or friends', async () => {
   const calls = []
   const host = mockHost({

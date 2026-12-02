@@ -32,7 +32,8 @@ def check_initial_schema(home):
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables == {"boxes", "grants", "source_routes", "invitation_links", "cleared_requests", "messages", "runtime", "friends", "friend_chat",
-                          "request_turns", "friend_topics", "friend_chat_details", "unread_messages"}
+                          "request_turns", "friend_topics", "friend_chat_details", "unread_messages",
+                          "notification_settings", "pending_notifications"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
 
@@ -295,6 +296,26 @@ def exercise(home):
                 return e.code, json.load(e)
 
         assert "Idempotency-Key" in http("/i/inbox")[1]
+        owner("box", box="alerts", guests=True, guestQuota=10)
+        def arrival():
+            status, msg = http("/v1/inboxes/alerts/requests", {"body": "Hello"},
+                               **{"Idempotency-Key": str(uuid.uuid4())})
+            assert status == 202
+            return "mail:" + msg["id"] + ":0"
+
+        owner("pulse", takeNew=True)
+        opened = arrival()
+        arrival()
+        arrival()
+        owner("mark_read", box="alerts", tickets=[opened])
+        assert owner("pulse", takeNew=True)["newUnread"] == 2
+        assert owner("pulse", takeNew=True)["newUnread"] == 0
+        arrival()
+        owner("set_notification", key="desktop", enabled=False)
+        arrival()
+        owner("set_notification", key="desktop", enabled=True)
+        assert owner("pulse", takeNew=True)["newUnread"] == 0
+        assert owner("snapshot", box="alerts")["unread"] == 4
         check_reissue(owner, http, host)
         check_conversations(owner, http, endpoint, home, host)
         owner("box", box="crud", guests=True, guestQuota=2)

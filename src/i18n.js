@@ -9,6 +9,11 @@ export const languages = [
 
 const chinese = {
   'Data management': '数据管理',
+  Notifications: '来信提醒',
+  'Show unread dot in status bar': '状态栏显示未读红点',
+  'Show desktop notifications for new messages': '新消息弹出桌面通知',
+  'Applies to all mailboxes on this device. Your system controls where banners appear.':
+    '对本机所有信箱生效。通知显示的位置由系统决定。',
   'Data scope': '操作范围',
   'Mailbox “{box}”': '信箱「{box}」',
   'All mailboxes': '全部信箱',
