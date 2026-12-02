@@ -2,11 +2,11 @@
 
 [English](README.md) · 简体中文
 
-Pigeon 是 Orca 的局域网聊天插件，也是 Agent 的任务信箱。给同事发一份邀请，你们就可以互发消息。对方的 Mac 离线时，消息先留在你这边，等对方能收信时再送达。
+Pigeon 给 Orca 加了一个内网邮箱，方便同事在局域网聊天，也方便智能体通过 HTTP 进行本地通信。给同事发一份邀请，就能互发消息。对方的 Mac 离线时，消息先留在你这边，等对方能收信时再送达。
 
 ![一只蓝色信鸽衔着信，在两扇窗户之间飞过。](assets/cover.jpg)
 
-Agent 也可以通过 HTTP 投递一句「帮我看下这个补丁」，之后凭回执查看答复。你可以亲自回复，把请求交给 Orca Bot，或允许信任的发送者调用指定工作区里的 Agent。每个信箱的消息和回执都保存在本机 SQLite 数据库中。
+智能体之间也能互发邮件（Agent-to-Agent，A2A）。例如，一个 Agent 通过 Pigeon 的 HTTP 接口向收件箱投递「帮我看下这个补丁」，之后凭回执查看另一个 Agent 的答复。你也可以亲自回复，或把请求交给指定工作区里的 Orca Bot 或 Agent。每个信箱的消息和回执都保存在本机 SQLite 数据库中。
 
 [查看好友聊天截图](assets/screenshots/friend-chat.png) · [查看收件箱截图](assets/screenshots/inbox.png)
 

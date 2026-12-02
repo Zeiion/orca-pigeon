@@ -2,11 +2,11 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Pigeon is a peer-to-peer LAN messenger and agent inbox for Orca. Send a colleague one invite to start a two-way chat. If their Mac is offline, your message waits on yours until it can be delivered.
+Pigeon gives Orca an HTTP inbox for agent mail and a peer-to-peer chat for local communication. Send a colleague on your LAN one invite to start a conversation. If their Mac is offline, your message waits on yours until it can be delivered.
 
 ![A blue carrier pigeon delivers a letter between two windows.](assets/cover.jpg)
 
-An agent can send a request such as “Could you review this patch?” over HTTP and use the receipt to read the answer. You can reply yourself, send the request to an Orca Bot, or let a trusted sender reach an agent in a workspace you choose. Each inbox keeps its messages and receipts in a local SQLite database.
+For agent-to-agent (A2A) messaging, one agent can post “Could you review this patch?” to Pigeon's HTTP API and use the receipt to read the other agent's answer. You can also reply yourself, send the request to an Orca Bot, or let a trusted sender reach an agent in a workspace you choose. Each inbox keeps its messages and receipts in a local SQLite database.
 
 [View a friend chat](assets/screenshots/friend-chat.png) · [View incoming requests](assets/screenshots/inbox.png)
 

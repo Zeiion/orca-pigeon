@@ -1,6 +1,6 @@
 [package]
 name = "pigeon"
-version = "0.0.8"
+version = "0.0.9"
 license = "MIT"
 description = "A local-network inbox and friend messenger for Orca"
 repository = "https://github.com/Zeiion/orca-pigeon"
