@@ -33,7 +33,7 @@ def check_initial_schema(home):
         tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables == {"boxes", "grants", "source_routes", "invitation_links", "cleared_requests", "messages", "runtime", "friends", "friend_chat",
                           "request_turns", "friend_topics", "friend_chat_details", "unread_messages",
-                          "notification_settings", "pending_notifications"}
+                          "notification_settings", "pending_notifications", "a2a_tasks"}
         database.execute("UPDATE boxes SET guests=0,guest_quota=9 WHERE name='inbox'")
     assert snapshot()["boxes"] == [{"name": "inbox", "guests": 0, "target": None, "guest_quota": 9}]
 

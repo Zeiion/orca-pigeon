@@ -138,6 +138,7 @@ const chinese = {
   'Only this device can reach this address. Choose a LAN address to share with a colleague.':
     '当前地址仅本机可用。发给同事时请选择内网地址。',
   'User guide URL': '使用手册地址',
+  'A2A Agent Card URL': 'A2A 名片地址',
   'Request URL (POST)': '投递地址（POST）',
   'OpenAPI specification': 'OpenAPI 接口定义',
   'HTTPS certificate for this address': '此地址的 HTTPS 证书',

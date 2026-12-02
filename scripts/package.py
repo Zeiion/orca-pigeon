@@ -71,7 +71,10 @@ def notices(stage, target):
         if name == "ring":
             files.extend(root.glob("src/polyfill/once_cell/LICENSE*"))
             files.append(root / "third_party/fiat/LICENSE")
-        if not files:
+        # The published SDK crate declares Apache-2.0 but omits its workspace LICENSE.md.
+        if name == "a2a-lf" and not files:
+            copy(Path("licenses/a2a-rs-LICENSE.md"), folder / "LICENSE.md")
+        elif not files:
             raise ValueError(f"Missing upstream license for {name} {version}")
         for source in files:
             copy(source, folder / source.relative_to(root))

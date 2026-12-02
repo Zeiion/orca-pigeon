@@ -458,6 +458,13 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
       view.find({ label: 'OpenAPI 接口定义' }).props.code,
       'http://[fd00::32]:9469/openapi.json',
     )
+    assert.ok(!view.find({ label: 'A2A 名片地址' }))
+    endpoints.push({ ip: v6, protocol: 'https', origin: 'https://[fd00::32]:9468' })
+    await view.post('pigeon.refresh', {})
+    assert.equal(
+      view.find({ label: 'A2A 名片地址' }).props.code,
+      'https://[fd00::32]:9468/a2a/inbox/agent-card.json',
+    )
     await view.press({ text: '给已有邀请换地址' })
     const suffix = '/i/inbox?lang=zh-CN#invite=' + 'a'.repeat(32)
     await view.type({ label: '已有邀请链接' }, 'https://127.0.0.1:9468' + suffix)

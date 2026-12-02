@@ -148,4 +148,8 @@ def watch_guide(http, endpoint, mid, auth, box, owner):
                 assert int(cursor.read_text()) == received["seq"] and process.poll() is None
             finally:
                 os.killpg(process.pid, signal.SIGTERM)
-                process.communicate(timeout=3)
+                try:
+                    process.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.communicate()

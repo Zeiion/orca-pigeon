@@ -28,6 +28,10 @@ Click **Start receiving** and share a private address the sender can reach. Unde
 
 All POST bodies use `Content-Type: application/json`. Run the following examples in one Bash session with curl, jq and python3.
 
+## Connect an A2A agent
+
+{{a2a}}
+
 ## 1. Choose a sender identity
 
 **With an invite**, copy the code after `#invite=` from the original link. Opening the link downloads this guide and leaves the code in the client. Run these commands and paste the code at the `read` prompt.

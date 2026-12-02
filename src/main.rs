@@ -1,3 +1,4 @@
+mod a2a_api;
 mod data;
 mod friends;
 mod http;
@@ -42,6 +43,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if op == "serve" || op == "share" {
+        crate::a2a_api::public_origin()?;
         let addr = args.next().context("missing IP:port")?.parse()?;
         let option = args.next();
         let plain = args.next().as_deref() == Some("--http");

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, Params, params, types::ValueRef};
+use rusqlite::{Connection, OptionalExtension, Params, params, types::ValueRef};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
@@ -176,6 +176,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 "notifications": tx.query_row("SELECT unread_dot, desktop FROM notification_settings WHERE id=1", [], |r|
                     Ok(json!({"unreadDot":r.get::<_,bool>(0)?, "desktop":r.get::<_,bool>(1)?})))?,
                 "unread": tx.query_row("SELECT count(*) FROM unread_messages WHERE box=?", [name], |r| r.get::<_,i64>(0))?,
+                "a2aOrigin": crate::a2a_api::public_origin().ok().flatten(),
                 "boxes": rows(&tx,"SELECT * FROM boxes ORDER BY name",[])?,
                 "grants":rows(&tx,"SELECT g.id,g.box,g.note,g.trusted,g.auto,r.target AS route_target,
                     CASE WHEN g.quota=-2 THEN b.guest_quota ELSE g.quota END AS quota,g.quota=-2 AS inherits_quota,
@@ -511,6 +512,14 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                     params![attempt, job["id"].as_str()],
                 )?;
                 out = job.clone();
+                // Pending A2A tasks may receive clarifications before the owner dispatches them.
+                let transcript:Option<String>=tx.query_row("SELECT (
+                    SELECT group_concat(body,char(10)||char(10) ORDER BY seq) FROM conversation_entries e
+                    WHERE e.request_id=a.request_id AND e.author='sender'
+                ) FROM a2a_tasks a WHERE a.request_id=?", [job["id"].as_str()], |r|r.get(0)).optional()?;
+                if let Some(transcript) = transcript {
+                    out["body"] = json!(transcript);
+                }
                 out["attempt"] = json!(attempt);
             }
         }

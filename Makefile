@@ -9,6 +9,7 @@ install:
 test:
 	cargo build --locked
 	PIGEON_BIN="$(CARGO_TARGET_DIR)/debug/pigeon" python3 tests/inbox.py
+	PIGEON_BIN="$(CARGO_TARGET_DIR)/debug/pigeon" python3 tests/a2a.py
 	PIGEON_BIN="$(CARGO_TARGET_DIR)/debug/pigeon" python3 tests/friends.py
 	node --test tests/receiver.mjs
 

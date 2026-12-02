@@ -72,6 +72,29 @@ CREATE TABLE IF NOT EXISTS runtime (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS a2a_tasks (
+    request_id TEXT PRIMARY KEY,
+    context_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    updated INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS a2a_by_context ON a2a_tasks(context_id);
+CREATE VIEW IF NOT EXISTS a2a_task_entries AS
+    SELECT m.id,m.box,m.sender,m.answer,a.context_id,a.message_id,a.updated,
+        CASE m.status WHEN 'done' THEN 'TASK_STATE_COMPLETED' WHEN 'declined' THEN 'TASK_STATE_REJECTED'
+          WHEN 'pending' THEN 'TASK_STATE_SUBMITTED' WHEN 'queued' THEN 'TASK_STATE_SUBMITTED'
+          ELSE 'TASK_STATE_WORKING' END AS state
+    FROM a2a_tasks a JOIN messages m ON m.id=a.request_id;
+CREATE TRIGGER IF NOT EXISTS a2a_status_change AFTER UPDATE OF status ON messages
+WHEN NEW.status != OLD.status
+BEGIN
+    UPDATE a2a_tasks SET updated=unixepoch() WHERE request_id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS a2a_remove_task AFTER DELETE ON messages
+BEGIN
+    DELETE FROM a2a_tasks WHERE request_id=OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS request_turns (
     seq INTEGER PRIMARY KEY,
     request_id TEXT NOT NULL,
@@ -82,6 +105,7 @@ CREATE TABLE IF NOT EXISTS request_turns (
     UNIQUE (request_id, author, idem)
 );
 CREATE INDEX IF NOT EXISTS request_turn_history ON request_turns(request_id, seq+1);
+CREATE INDEX IF NOT EXISTS request_sender_key ON request_turns(idem) WHERE author='sender';
 
 CREATE TRIGGER IF NOT EXISTS record_first_answer AFTER UPDATE OF status ON messages
 WHEN NEW.status IN ('done','declined') AND OLD.status NOT IN ('done','declined')

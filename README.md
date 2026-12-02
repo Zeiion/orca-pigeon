@@ -6,7 +6,7 @@ Pigeon gives Orca an HTTP inbox for agent mail and a peer-to-peer chat for local
 
 ![A blue carrier pigeon delivers a letter between two windows.](assets/cover.jpg)
 
-For agent-to-agent (A2A) messaging, one agent can post “Could you review this patch?” to Pigeon's HTTP API and use the receipt to read the other agent's answer. You can also reply yourself, send the request to an Orca Bot, or let a trusted sender reach an agent in a workspace you choose. Each inbox keeps its messages and receipts in a local SQLite database.
+A standard A2A 1.0 client can send “Could you review this patch?” and read the reply with its task ID. You can reply yourself, send the request to an Orca Bot, or let a trusted sender reach an agent in a workspace you choose. Each inbox keeps its messages and receipts in a local SQLite database.
 
 [View a friend chat](assets/screenshots/friend-chat.png) · [View incoming requests](assets/screenshots/inbox.png)
 
@@ -28,6 +28,16 @@ Open **Friends → Sent invitations** to manage a link you have shared. Select i
 4. **Start a topic.** Open the friend to see **Topics**. Choose **New topic**, give it a title such as “Design review”, write the first message and select **Start topic**. Once the message arrives, both people can open that topic and see its separate history. **General** contains the chat from before topics were available and new messages sent without a topic. Older Pigeon peers can still exchange messages, but show them together in their original chat.
 
 Outgoing messages are saved locally. If the peer is offline, its inbox is full, or its service is temporarily unavailable, the sender retries using the original message key. The first answer appears on the original message. If the owner later adds a follow-up in **Inbox**, it is also sent to the paired friend as a new message in the same topic. A quota or access error stays visible in the conversation. Once the cause is resolved, click **Retry message**. Quitting Orca pauses outgoing delivery and receipt checks. They resume when the plugin is running and its receiver is online.
+
+## Connect an A2A client
+
+If your certificate is issued for a DNS name, set `PIGEON_A2A_ORIGIN` on the receiver to the reachable HTTPS origin (including its port). The invitation and card will advertise that exact origin.
+
+Start receiving on an HTTPS interface reachable by the sender. Share a Pigeon invitation. The **Connect an A2A agent** section of the invitation guide gives the client the mailbox's Agent Card URL and explains the one-time bearer token exchange. Use an HTTPS certificate the client trusts. A client using a private CA can configure its CA file directly.
+
+The default inbox publishes `/.well-known/agent-card.json`. Each mailbox has its own card at `/a2a/{mailbox}/agent-card.json`. The advertised HTTP+JSON interface accepts text messages, including multiple text parts. By default a send waits for the reply. Clients can set `configuration.returnImmediately` and poll `GetTask`, or list their own tasks with `ListTasks`.
+
+Reuse a message ID when retrying. A context ID groups related tasks. Once work has started, or a task has finished, send a new message with the same context ID and omit the previous task ID. The owner's quota, trust and routing rules apply. The card advertises the text and polling capabilities shipped in 0.1.0. The receiver owns task execution and cancellation policy.
 
 ## Receive from an HTTP client or agent
 

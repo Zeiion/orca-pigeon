@@ -45,6 +45,8 @@ const SECTIONS: &[(&str, &str)] = &[
         FROM friend_topics WHERE ?1 IS NULL OR box=?1 ORDER BY box,friend,id"),
     ("requests", "SELECT json_object('box',box,'id',id,'sender',sender,'status',status,'target',json(target),'created',created)
         FROM messages WHERE ?1 IS NULL OR box=?1 ORDER BY rowid"),
+    ("a2aTasks", "SELECT json_object('requestId',id,'box',box,'contextId',context_id,'messageId',message_id,'state',state,'updated',updated)
+        FROM a2a_task_entries WHERE ?1 IS NULL OR box=?1 ORDER BY id"),
     ("requestMessages", "SELECT json_object('requestId',e.request_id,'seq',e.seq,'author',e.author,'body',e.body,'created',e.created,
         'unread',EXISTS(SELECT 1 FROM unread_messages u WHERE u.ticket='mail:'||e.request_id||':'||e.seq))
         FROM conversation_entries e JOIN messages m ON m.id=e.request_id

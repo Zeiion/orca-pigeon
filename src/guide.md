@@ -28,6 +28,10 @@
 
 POST 均使用 `Content-Type: application/json`。以下普通客户端示例可在同一 Bash 终端依次运行，需要 curl、jq 和 python3。
 
+## 连接 A2A Agent
+
+{{a2a}}
+
 ## 1. 选择投递身份
 
 **有邀请的普通客户端**从原始分享链接的 `#invite=` 后复制邀请码。打开手册时，链接片段留在客户端。首次使用时，运行下面的命令，在 `read` 处粘贴邀请码并回车。

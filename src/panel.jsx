@@ -830,7 +830,8 @@ function ShareNetwork({ s, showLinks = true }) {
     )
   const ip = selectedIp(service),
     protocol = read(shareProtocol) || service.preferredProtocol || 'https',
-    active = selectedEndpoint(service)
+    active = selectedEndpoint(service),
+    secure = service.endpoints?.find((e) => e.ip === ip && e.origin.startsWith('https://'))
   const choose = (ip, protocol) => {
     set(shareIp, ip)
     set(shareProtocol, protocol)
@@ -893,6 +894,15 @@ function ShareNetwork({ s, showLinks = true }) {
                 code={active.origin + '/openapi.json'}
                 wrap
               />
+              {(s.a2aOrigin || secure) && (
+                <CodeView
+                  label={msg('A2A Agent Card URL')}
+                  code={
+                    (s.a2aOrigin || secure.origin) + '/a2a/' + read(mailbox) + '/agent-card.json'
+                  }
+                  wrap
+                />
+              )}
             </Stack>
           )}
           {showLinks && active.cert && (

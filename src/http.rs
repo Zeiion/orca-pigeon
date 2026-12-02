@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 
 pub fn router(origin: String) -> Router {
     Router::new()
+        .merge(crate::a2a_api::router(&origin))
         .route("/i/{name}", get(guide))
         .route("/openapi.json", get(openapi))
         .route("/v1/exchange", post(exchange))
@@ -132,6 +133,30 @@ async fn guide(
                 .to_owned()
         }
     };
+    let tls = if origin.starts_with("https://") {
+        Some(origin.clone())
+    } else {
+        let ip = origin
+            .strip_prefix("http://")
+            .and_then(|s| s.parse::<SocketAddr>().ok())
+            .map(|a| a.ip());
+        let primary: Option<String> = conn
+            .query_row("SELECT value FROM runtime WHERE key='origin'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match primary.filter(|s|s.strip_prefix("https://").and_then(|v|v.parse::<SocketAddr>().ok()).is_some_and(|a|Some(a.ip())==ip)) {
+            Some(s)=>Some(s),
+            None=>conn.query_row("SELECT json_extract(b.value,'$.origin') FROM runtime b JOIN runtime i ON i.key='instance'
+                  WHERE b.key=? AND i.value=json_extract(b.value,'$.instance') AND json_extract(b.value,'$.alive')>unixepoch()-6",
+                  [format!("bind:{}",ip.map(|v|v.to_string()).unwrap_or_default())], |r|r.get(0)).optional()?,
+        }
+    };
+    let a2a_info = match crate::a2a_api::public_origin()?.or(tls) {
+        Some(url) => (if chinese {include_str!("a2a.zh.md")} else {include_str!("a2a.en.md")}).replace("{{https}}",&url),
+        None if chinese => "请主人在此网口启用 HTTPS 收件，再打开 HTTPS 邀请手册获取 A2A 地址。".into(),
+        None => "Ask the owner to enable HTTPS on this interface, then open its invitation guide for the A2A address.".into(),
+    };
     Ok((
         [
             ("content-type", "text/markdown; charset=utf-8"),
@@ -145,6 +170,7 @@ async fn guide(
             include_str!("guide.en.md")
         })
         .replace("{{watch}}", include_str!("watch.sh").trim_end())
+        .replace("{{a2a}}", a2a_info.trim_end())
         .replace("{{origin}}", &origin)
         .replace("{{box}}", &name)
         .replace("{{guest_policy}}", &guest_policy)
@@ -165,7 +191,7 @@ async fn exchange(Json(req): Json<Exchange>) -> Api<Json<Value>> {
     Ok(Json(json!({"token":token})))
 }
 
-fn bearer(headers: &HeaderMap) -> Api<Option<&str>> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Api<Option<&str>> {
     headers
         .get("authorization")
         .map(|v| {
@@ -180,6 +206,17 @@ fn bearer(headers: &HeaderMap) -> Api<Option<&str>> {
 #[serde(deny_unknown_fields)]
 struct Letter {
     body: String,
+}
+
+pub(crate) fn invited_sender(conn: &rusqlite::Connection, name: &str, token: &str) -> Api<String> {
+    let (id, active): (String, bool) = conn.query_row(
+        "SELECT id,blocked=0 AND (expires=0 OR expires>unixepoch()) FROM grants WHERE box=? AND token=?",
+        params![name, hash(token)], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?.ok_or(Error(403, "invalid_credential"))?;
+    if !active {
+        return Err(Error(403, "access_revoked"));
+    }
+    Ok(id)
 }
 fn message_key<'a>(headers: &'a HeaderMap, letter: &Letter) -> Api<&'a str> {
     let key = headers
@@ -246,13 +283,7 @@ async fn submit(
         .optional()?
         .ok_or(Error(404, "unknown_inbox"))?;
     let sender = if let Some(token) = bearer(&headers)? {
-        tx.query_row(
-            "SELECT id FROM grants WHERE box=? AND token=?",
-            params![name, hash(token)],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(Error(403, "invalid_credential"))?
+        invited_sender(&tx, &name, token)?
     } else {
         if !guest {
             return Err(Error(403, "invitation_required"));
@@ -264,6 +295,27 @@ async fn submit(
         )?;
         id
     };
+    let (code, id, status) = deliver(
+        &tx,
+        &name,
+        &sender,
+        &hash(key),
+        &letter.body,
+        topic.as_ref().map(|(id, title)| (*id, title.as_ref())),
+    )?;
+    tx.commit()?;
+    Ok((code, submission(&origin, &id, &status)))
+}
+
+/// Charge and deliver within the caller's transaction, together with its protocol metadata.
+pub(crate) fn deliver(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    sender: &str,
+    idem: &str,
+    body: &str,
+    topic: Option<(&str, &str)>,
+) -> Api<(StatusCode, String, String)> {
     let (allowed, remaining, target): (bool, bool, Option<String>) = tx.query_row(
         "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()),
          quota=-1 OR used < CASE WHEN quota=-2 THEN b.guest_quota ELSE quota END,
@@ -285,7 +337,6 @@ async fn submit(
     {
         return Err(Error(403, "friend_required"));
     }
-    let idem = hash(key);
     if tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM cleared_requests WHERE box=? AND sender=? AND idem=?)",
         params![name, sender, idem],
@@ -293,7 +344,7 @@ async fn submit(
     )? {
         return Err(Error(410, "request_cleared"));
     }
-    if let Some((id, body, status)) = tx
+    if let Some((id, original, status)) = tx
         .query_row(
             "SELECT id,body,status FROM messages WHERE box=? AND sender=? AND idem=?",
             params![name, sender, idem],
@@ -308,12 +359,10 @@ async fn submit(
         .optional()?
     {
         let expected = topic.as_ref().map_or("general", |(topic, _)| *topic);
-        if body != letter.body
-            || crate::friends::received_topic(&tx, &name, &sender, &id)? != expected
-        {
+        if original != body || crate::friends::received_topic(tx, name, sender, &id)? != expected {
             return Err(Error(409, "key_reused_with_different_body"));
         }
-        return Ok((StatusCode::OK, submission(&origin, &id, &status)));
+        return Ok((StatusCode::OK, id, status));
     }
     if !remaining {
         return Err(Error(429, "quota_exhausted"));
@@ -334,17 +383,16 @@ async fn submit(
     };
     tx.execute(
         "INSERT INTO messages(id,box,sender,idem,body,status,target) VALUES(?,?,?,?,?,?,?)",
-        params![id, name, sender, idem, letter.body, state, target],
+        params![id, name, sender, idem, body, state, target],
     )?;
     if let Some((topic, title)) = topic {
-        crate::friends::incoming_topic(&tx, &name, &sender, &id, topic, title.trim())?;
+        crate::friends::incoming_topic(tx, name, sender, &id, topic, title.trim())?;
     }
     tx.execute(
         "UPDATE grants SET used=used+1 WHERE id=? AND box=?",
         params![sender, name],
     )?;
-    tx.commit()?;
-    Ok((StatusCode::ACCEPTED, submission(&origin, &id, state)))
+    Ok((StatusCode::ACCEPTED, id, state.to_owned()))
 }
 
 fn submission(origin: &str, id: &str, status: &str) -> Json<Value> {
@@ -448,23 +496,44 @@ async fn append(
             return Err(Error(403, "guest_write_denied"));
         }
     }
-    if let Some((seq,body))=tx.query_row("SELECT seq+1,body FROM request_turns WHERE request_id=? AND author='sender' AND idem=?",params![id,key],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()? {
-        if body!=letter.body {return Err(Error(409,"key_reused_with_different_body"));}
-        return Ok((StatusCode::OK,Json(json!({"id":id,"seq":seq}))));
+    let (code, seq) = append_turn(
+        &tx,
+        &r.name,
+        &r.sender,
+        &id,
+        &key,
+        &letter.body,
+        r.status != "declined",
+    )?;
+    tx.commit()?;
+    Ok((code, Json(json!({"id":id,"seq":seq}))))
+}
+
+pub(crate) fn append_turn(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    sender: &str,
+    id: &str,
+    key: &str,
+    body: &str,
+    open: bool,
+) -> Api<(StatusCode, i64)> {
+    if let Some((seq,original))=tx.query_row("SELECT seq+1,body FROM request_turns WHERE request_id=? AND author='sender' AND idem=?",params![id,key],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()? {
+        if original!=body {return Err(Error(409,"key_reused_with_different_body"));}
+        return Ok((StatusCode::OK,seq));
     }
-    if r.status == "declined" {
+    if !open {
         return Err(Error(409, "conversation_closed"));
     }
     let used=tx.execute("UPDATE grants SET used=used+1 WHERE box=? AND id=? AND
-        (quota=-1 OR used < CASE WHEN quota=-2 THEN (SELECT guest_quota FROM boxes WHERE name=grants.box) ELSE quota END)",params![r.name,r.sender])?;
+        (quota=-1 OR used < CASE WHEN quota=-2 THEN (SELECT guest_quota FROM boxes WHERE name=grants.box) ELSE quota END)",params![name,sender])?;
     if used == 0 {
         return Err(Error(429, "quota_exhausted"));
     }
     tx.execute(
         "INSERT INTO request_turns(request_id,author,body,idem) VALUES(?,'sender',?,?)",
-        params![id, letter.body, key],
+        params![id, body, key],
     )?;
     let seq = tx.last_insert_rowid() + 1;
-    tx.commit()?;
-    Ok((StatusCode::CREATED, Json(json!({"id":id,"seq":seq}))))
+    Ok((StatusCode::CREATED, seq))
 }
