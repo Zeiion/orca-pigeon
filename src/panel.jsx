@@ -25,7 +25,8 @@ import {
   CodeView,
   Spinner,
 } from 'orca'
-import { dateTime, errorText, language, languages, msg } from './i18n'
+import { errorText, language, languages, messageTime, msg } from './i18n'
+import { ChatMessage, previewText } from './chat-message'
 import { LabeledInput as Input, LabeledSelect as Select, SmallTitle, UnreadBadge } from './fields'
 import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
 import { socketAddress, splitAddress } from './network.mjs'
@@ -526,12 +527,17 @@ function mailStatus(message) {
   )
 }
 
+function senderName(message) {
+  return message.note || message.sender.replace(/^ip:/, '')
+}
+
 function Mail({ s }) {
   const rows = s.messages,
     thread = s.thread?.message.id === read(selected) ? s.thread : null,
     m = thread?.message
   if (read(selected) && !thread) return <Spinner label={msg('Loading conversation…')} />
   if (m) {
+    const peer = senderName(m)
     const ownerActions = ['pending', 'claimed', 'review'].includes(m.status)
     const action = (op, fields = {}) =>
       act(async () => {
@@ -560,7 +566,7 @@ function Mail({ s }) {
           {msg('Back to inbox')}
         </Button>
         <Row justify="between">
-          <Heading level={3}>{m.topic_title || m.note || m.sender}</Heading>
+          <Heading level={3}>{m.topic_title || peer}</Heading>
           <Badge>{mailStatus(m)}</Badge>
         </Row>
         <Text muted size="xs">
@@ -570,24 +576,34 @@ function Mail({ s }) {
               : 'Received with an invitation credential',
           )}
         </Text>
-        <Row wrap gap="sm">
-          {thread.hasOlder && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => act(() => set(threadBefore, thread.entries[0].seq))}
-            >
-              {msg('Older messages')}
-            </Button>
-          )}
-          {read(threadBefore) !== null && (
-            <Button size="sm" variant="ghost" onPress={() => act(() => set(threadBefore, null))}>
-              {msg('Latest messages')}
-            </Button>
-          )}
-        </Row>
+        {(thread.hasOlder || read(threadBefore) !== null) && (
+          <Row wrap gap="sm">
+            {thread.hasOlder && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => act(() => set(threadBefore, thread.entries[0].seq))}
+              >
+                {msg('Older messages')}
+              </Button>
+            )}
+            {read(threadBefore) !== null && (
+              <Button size="sm" variant="ghost" onPress={() => act(() => set(threadBefore, null))}>
+                {msg('Latest messages')}
+              </Button>
+            )}
+          </Row>
+        )}
         {thread.entries.map((entry) => (
-          <ConversationTurn key={String(entry.seq)} entry={entry} peer={m.note || m.sender} />
+          <ChatMessage
+            key={String(entry.seq)}
+            own={entry.author === 'owner'}
+            peer={peer}
+            body={entry.body}
+            created={entry.created}
+            expanded={read(expandedTurns)[entry.seq]}
+            onToggle={() => patch(expandedTurns, { [entry.seq]: !read(expandedTurns)[entry.seq] })}
+          />
         ))}
         {m.status === 'review' && m.answer && <Text muted>{errorText(m.answer)}</Text>}
         {m.tracking && (
@@ -680,7 +696,7 @@ function Mail({ s }) {
             <ListItem
               key={m.id}
               icon="file-text"
-              title={[m.note || m.sender, m.topic_title].filter(Boolean).join(' · ').slice(0, 160)}
+              title={[senderName(m), m.topic_title].filter(Boolean).join(' · ').slice(0, 160)}
               description={
                 (m.last_author === 'owner' ? msg('Me') + ' · ' : '') +
                 previewText(m.preview ?? m.body, 88)
@@ -708,11 +724,11 @@ function Mail({ s }) {
                     ? msg('{count} messages', { count: m.turn_count })
                     : msg('1 message')}
                 </Text>
-                <Text muted size="xs">
-                  {m.last_time === null
-                    ? msg('Time not recorded')
-                    : dateTime(m.last_time ?? m.created)}
-                </Text>
+                {m.last_time !== null && (m.last_time ?? m.created) != null && (
+                  <Text muted size="xs">
+                    {messageTime(m.last_time ?? m.created)}
+                  </Text>
+                )}
               </Row>
             </ListItem>
           ))}
@@ -738,37 +754,6 @@ function Mail({ s }) {
           </Button>
         )}
       </Row>
-    </Stack>
-  )
-}
-
-function previewText(body, limit) {
-  const line = body.replace(/\s+/g, ' ').trim()
-  return line.length > limit ? line.slice(0, limit).trimEnd() + '…' : line
-}
-
-function ConversationTurn({ entry, peer }) {
-  const open = read(expandedTurns)[entry.seq]
-  const long = entry.body.length > 240 || entry.body.split('\n').length > 4
-  return (
-    <Stack gap="xs">
-      <Separator />
-      <Row justify="between" align="center" wrap>
-        <Text weight="semibold">{entry.author === 'owner' ? msg('Me') : peer}</Text>
-        <Text muted size="xs">
-          {entry.created == null ? msg('Time not recorded') : dateTime(entry.created)}
-        </Text>
-      </Row>
-      <Text>{long && !open ? previewText(entry.body, 180) : entry.body}</Text>
-      {long && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={() => patch(expandedTurns, { [entry.seq]: !open })}
-        >
-          {msg(open ? 'Show less' : 'Show full message')}
-        </Button>
-      )}
     </Stack>
   )
 }

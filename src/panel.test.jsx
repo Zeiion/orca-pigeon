@@ -194,9 +194,9 @@ test('read and continue an answered inbox conversation, including older undated 
   const message = {
     id: 'letter',
     box: 'inbox',
-    sender: 'guest',
+    sender: 'ip:10.0.0.8',
     body: 'Hello',
-    created: 1700000000,
+    created: Math.floor(Date.now() / 1000),
     status: 'done',
     turn_count: 3,
     preview: 'Latest answer',
@@ -234,11 +234,19 @@ test('read and continue an answered inbox conversation, including older undated 
   const view = await mount(panel, { host })
   try {
     await view.press({ text: 'Inbox' })
-    await view.press({ label: 'guest' })
-    assert.ok(view.find({ text: 'Time not recorded' }))
+    await view.press({ label: '10.0.0.8' })
+    assert.ok(view.find({ type: 'Text', text: '10.0.0.8' }))
+    assert.ok(view.find({ type: 'Text', text: 'Me' }))
+    assert.equal(view.find({ type: 'Box', text: 'Hello' }).props.background, 'card')
+    assert.equal(view.find({ type: 'Box', text: 'Latest answer' }).props.background, 'muted')
+    const time = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' })
+    assert.ok(view.find({ text: time.format(new Date(message.created * 1000)) }))
+    assert.ok(!view.find({ text: 'Time not recorded' }))
     assert.ok(!view.find({ text: lengthy }))
     await view.press({ text: 'Show full message' })
     assert.ok(view.find({ text: lengthy }))
+    await view.press({ text: 'Show less' })
+    assert.ok(!view.find({ text: lengthy }))
     await view.type({ label: 'Continue the conversation' }, 'One more thing')
     await view.press({ text: 'Send message' })
     assert.ok(view.find({ text: 'One more thing' }))

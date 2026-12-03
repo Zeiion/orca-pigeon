@@ -3,6 +3,7 @@ import {
   read,
   set,
   update,
+  Box,
   Stack,
   Row,
   Button,
@@ -11,12 +12,12 @@ import {
   List,
   ListItem,
   EmptyState,
-  Separator,
   Textarea,
   Spinner,
 } from 'orca'
 import { LabeledInput, SmallTitle, UnreadBadge } from './fields'
 import { dateTime, errorText, msg } from './i18n'
+import { ChatMessage, previewText } from './chat-message'
 
 const page = atom(null)
 const before = atom(null)
@@ -68,41 +69,16 @@ function topicName(topic) {
   return topic.id === 'general' ? msg('General') : topic.title
 }
 
-function preview(text, limit) {
-  const line = text.replace(/\s+/g, ' ').trim()
-  const chars = Array.from(line)
-  return chars.length > limit ? chars.slice(0, limit).join('').trimEnd() + '…' : line
-}
-
-function MessagePart({ sender, text, at, part, answer = false }) {
-  const open = read(expanded)[part]
-  const long = text.length > 240 || text.split('\n').length > 4
+function MessagePart({ own, peer, body, created, part }) {
   return (
-    <Stack gap="xs">
-      <Row justify="between" align="center" wrap>
-        <Row gap="xs" align="center">
-          <Text weight="semibold">{sender}</Text>
-          {answer && (
-            <Text muted size="xs">
-              {msg('Reply')}
-            </Text>
-          )}
-        </Row>
-        <Text muted size="xs">
-          {at == null ? msg('Time not recorded') : dateTime(at)}
-        </Text>
-      </Row>
-      <Text>{long && !open ? preview(text, 240) : text}</Text>
-      {long && (
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() => update(expanded, (parts) => ({ ...parts, [part]: !open }))}
-        >
-          {msg(open ? 'Show less' : 'Show full message')}
-        </Button>
-      )}
-    </Stack>
+    <ChatMessage
+      own={own}
+      peer={peer}
+      body={body}
+      created={created}
+      expanded={read(expanded)[part]}
+      onToggle={() => update(expanded, (parts) => ({ ...parts, [part]: !parts[part] }))}
+    />
   )
 }
 
@@ -148,7 +124,7 @@ export function FriendTopics({ peer, s, box, back, permissions, act, request }) 
               <ListItem
                 key={topic.id}
                 title={topicName(topic)}
-                description={preview(topic.last_body || '', 88)}
+                description={previewText(topic.last_body || '', 88)}
                 onPress={() => act(() => open(topic))}
               >
                 <Row gap="sm" wrap>
@@ -298,13 +274,30 @@ export function FriendTopics({ peer, s, box, back, permissions, act, request }) 
           )}
           {messages.map((m) => (
             <Stack key={String(m.seq)} gap="sm">
-              <Separator />
               <MessagePart
-                sender={m.incoming ? peer.name : msg('Me')}
-                text={m.body}
-                at={m.created}
+                own={!m.incoming}
+                peer={peer.name}
+                body={m.body}
+                created={m.created}
                 part={m.seq + ':body'}
               />
+              <Box align={m.incoming ? 'start' : 'end'} gap="xs">
+                <Text size="xs" muted>
+                  {m.error ? errorText(m.error) : msg(statusLabels[m.status] || m.status)}
+                </Text>
+                {!m.incoming && m.error && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={blocked || busy}
+                    onPress={() =>
+                      act(() => request('friend_retry', { box, id: peer.id, seq: m.seq }))
+                    }
+                  >
+                    {msg('Retry message')}
+                  </Button>
+                )}
+              </Box>
               {m.answer &&
                 (m.status === 'review' ? (
                   <Text size="xs" muted>
@@ -312,28 +305,13 @@ export function FriendTopics({ peer, s, box, back, permissions, act, request }) 
                   </Text>
                 ) : (
                   <MessagePart
-                    answer
-                    sender={m.incoming ? msg('Me') : peer.name}
-                    text={m.answer}
-                    at={m.answer_created}
+                    own={!!m.incoming}
+                    peer={peer.name}
+                    body={m.answer}
+                    created={m.answer_created}
                     part={m.seq + ':answer'}
                   />
                 ))}
-              <Text size="xs" muted>
-                {m.error ? errorText(m.error) : msg(statusLabels[m.status] || m.status)}
-              </Text>
-              {!m.incoming && m.error && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={blocked || busy}
-                  onPress={() =>
-                    act(() => request('friend_retry', { box, id: peer.id, seq: m.seq }))
-                  }
-                >
-                  {msg('Retry message')}
-                </Button>
-              )}
             </Stack>
           ))}
           {!messages.length && <Text muted>{msg('No messages yet.')}</Text>}

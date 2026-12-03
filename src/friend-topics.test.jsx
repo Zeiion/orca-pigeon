@@ -92,7 +92,7 @@ test('open legacy General history, expand long messages and replies, and page by
     await view.press({ text: 'Show full message' })
     assert.ok(view.find({ text: answer }))
     assert.ok(view.find({ text: 'Me', type: 'Text' }))
-    assert.ok(view.find({ text: 'Time not recorded' }))
+    assert.ok(!view.find({ text: 'Time not recorded' }))
     await view.press({ text: 'Older messages' })
     assert.equal(calls.at(-1).before, 7)
     assert.ok(view.find({ text: 'Note 6' }))

@@ -51,7 +51,6 @@ const chinese = {
   'Continue the conversation': '继续对话',
   '{count} messages': '{count} 条消息',
   '1 message': '1 条消息',
-  'Time not recorded': '旧版未记录时间',
   'Show full message': '展开全文',
   'Show less': '收起全文',
   'Current view: {name}': '当前视图：{name}',
@@ -433,4 +432,16 @@ export function dateTime(seconds) {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(seconds * 1000))
+}
+
+export function messageTime(seconds) {
+  const date = new Date(seconds * 1000)
+  const today = new Date()
+  if (date.getFullYear() !== today.getFullYear()) return dateTime(seconds)
+  const options = { hour: 'numeric', minute: '2-digit' }
+  if (date.toDateString() !== today.toDateString()) {
+    options.month = 'short'
+    options.day = 'numeric'
+  }
+  return new Intl.DateTimeFormat(read(language), options).format(date)
 }
