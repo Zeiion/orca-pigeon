@@ -1,4 +1,5 @@
 mod a2a_api;
+mod conversation;
 mod data;
 mod friends;
 mod http;

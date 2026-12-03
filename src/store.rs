@@ -71,7 +71,7 @@ pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
         .with_context(|| format!("缺少 {k}"))
 }
 
-fn target(v: &Value) -> Result<Option<String>> {
+pub(crate) fn target(v: &Value) -> Result<Option<String>> {
     if v.is_null() {
         return Ok(None);
     }
@@ -127,6 +127,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     let id = v["id"].as_str().unwrap_or("");
     let mut out = json!({});
     match op {
+        "conversation_settings" => crate::conversation::save(&tx, v)?,
         "clear_data" => crate::data::clear(&tx, v)?,
         "set_notification" => {
             let enabled = v["enabled"]
@@ -209,7 +210,10 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                     let older = entries.len() > 8;
                     entries.truncate(8);
                     entries.reverse();
-                    out["thread"] = json!({"message":message,"entries":entries,"hasOlder":older});
+                    let scope = crate::conversation::Scope::request(&tx, request_id)?;
+                    out["thread"] = json!({"message":message,"entries":entries,"hasOlder":older,
+                        "settings":scope.settings(&tx)?,"dispatchedContext":crate::conversation::dispatched_context(&tx,request_id)?,
+                        "followupJob":crate::conversation::latest_followup(&tx,request_id)?});
                 }
             }
             if let Some(friend) = v["friend"].as_str() {
@@ -227,6 +231,9 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                     out["chatHasOlder"] = json!(chat.len() > 50);
                     chat.truncate(50);
                     out["chat"] = json!(chat);
+                    out["topicSettings"] = json!(
+                        crate::conversation::Scope::topic(name, friend, topic).settings(&tx)?
+                    );
                 } else if v.get("topic").is_none() {
                     out["chat"] = json!(rows(&tx,"SELECT c.seq,c.incoming,c.body,c.created,c.error,
                     CASE WHEN c.incoming AND m.id IS NOT NULL THEN m.status ELSE c.status END AS status,
@@ -429,7 +436,25 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 ensure!(original == body, "key_reused_with_different_body");
             } else {
                 crate::friends::mirror_followup(&tx, name, &sender, id, key, body)?;
+                tx.execute("UPDATE followup_jobs SET status='done' WHERE request_id=? AND status IN ('queued','review')",[id])?;
             }
+        }
+        "dispatch_followup" => {
+            let thread = field(v, "thread")?;
+            ensure!(
+                crate::conversation::Scope::request(&tx, thread)?.mailbox == name,
+                "Conversation not found"
+            );
+            crate::conversation::queue_followup(
+                &tx,
+                thread,
+                v["turn"].as_i64().context("Missing conversation turn")?,
+                false,
+                target(&v["target"])?,
+            )?;
+        }
+        "close_followup" => {
+            ensure!(tx.execute("UPDATE followup_jobs SET status='done',error=NULL WHERE id=? AND status='review'", [id])?==1,"任务已更新");
         }
         "claim" | "reply" | "decline" | "dispatch" => {
             let current: String =
@@ -438,35 +463,23 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 matches!(current.as_str(), "pending" | "claimed" | "review"),
                 "消息当前为 {current}"
             );
-            let next = match op {
-                "claim" => "claimed",
-                "reply" => "done",
-                "decline" => "declined",
-                _ => "queued",
-            };
-            let answer = if op == "reply" {
-                Some(field(v, "answer")?)
-            } else {
-                v["answer"].as_str()
-            };
             if op == "dispatch" {
-                let selected: Option<String> = tx.query_row(
-                    "SELECT target FROM boxes WHERE name=(SELECT box FROM messages WHERE id=?)",
-                    [id],
-                    |r| r.get(0),
-                )?;
+                let settings = crate::conversation::Scope::request(&tx, id)?.settings(&tx)?;
                 let selected = target(&v["target"])?
-                    .or(selected)
+                    .or_else(|| settings.destination())
                     .context("请先选择 Orca 目标")?;
+                settings.queue(&tx, id, &selected)?;
+            } else {
+                let (state, answer) = match op {
+                    "reply" => ("done", Some(field(v, "answer")?)),
+                    "decline" => ("declined", v["answer"].as_str()),
+                    _ => ("claimed", v["answer"].as_str()),
+                };
                 tx.execute(
-                    "UPDATE messages SET target=?,tracking=NULL,attempt=NULL WHERE id=?",
-                    params![selected, id],
+                    "UPDATE messages SET status=?,answer=? WHERE id=?",
+                    params![state, answer, id],
                 )?;
             }
-            tx.execute(
-                "UPDATE messages SET status=?,answer=? WHERE id=?",
-                params![next, answer, id],
-            )?;
         }
         "mark_read" => {
             let tickets = v["tickets"].as_array().context("Missing read tickets")?;
@@ -501,44 +514,69 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
         }
         "next" => {
             // A single flight per target workspace also serializes shared bot/chat targets.
-            let work=rows(&tx,"SELECT id,body,target FROM messages m WHERE status='queued'
-              AND NOT EXISTS(SELECT 1 FROM messages active WHERE active.status IN ('starting','running','review')
-                AND COALESCE(json_extract(active.target,'$.workspace'),active.target)=COALESCE(json_extract(m.target,'$.workspace'),m.target))
-              ORDER BY rowid LIMIT 1",[])?;
+            let work=rows(&tx,"SELECT m.id,m.target,m.request_id,m.turn_seq FROM dispatch_jobs m WHERE m.status='queued'
+              AND NOT EXISTS(SELECT 1 FROM dispatch_jobs active WHERE active.status IN ('starting','running','review')
+                AND (active.request_id=m.request_id OR COALESCE(json_extract(active.target,'$.workspace'),active.target)
+                    =COALESCE(json_extract(m.target,'$.workspace'),m.target)))
+              AND NOT EXISTS(SELECT 1 FROM followup_jobs earlier WHERE earlier.request_id=m.request_id
+                AND earlier.turn_seq<m.turn_seq AND earlier.status='queued')
+              ORDER BY m.created,m.position,m.id LIMIT 1",[])?;
             if let Some(job) = work.first() {
                 let attempt = secret();
-                tx.execute(
-                    "UPDATE messages SET status='starting',attempt=? WHERE id=?",
-                    params![attempt, job["id"].as_str()],
-                )?;
                 out = job.clone();
-                // Pending A2A tasks may receive clarifications before the owner dispatches them.
-                let transcript:Option<String>=tx.query_row("SELECT (
+                if let Some(seq) = job["turn_seq"].as_i64() {
+                    crate::conversation::start_followup(&tx, &mut out, seq, &attempt)?;
+                } else {
+                    let id = field(job, "id")?;
+                    out["body"] = json!(tx.query_row(
+                        "UPDATE messages SET status='starting',attempt=? WHERE id=? RETURNING body",
+                        params![attempt, id],
+                        |r| r.get::<_, String>(0)
+                    )?);
+                    out["context"] = json!(crate::conversation::dispatched_context(&tx, id)?);
+                    // Pending A2A tasks may receive clarifications before the owner dispatches them.
+                    let transcript:Option<String>=tx.query_row("SELECT (
                     SELECT group_concat(body,char(10)||char(10) ORDER BY seq) FROM conversation_entries e
                     WHERE e.request_id=a.request_id AND e.author='sender'
                 ) FROM a2a_tasks a WHERE a.request_id=?", [job["id"].as_str()], |r|r.get(0)).optional()?;
-                if let Some(transcript) = transcript {
-                    out["body"] = json!(transcript);
+                    if let Some(transcript) = transcript {
+                        out["body"] = json!(transcript);
+                    }
                 }
                 out["attempt"] = json!(attempt);
             }
         }
         "running" => {
             // An Agent can finish before Orca returns its launch receipt.
-            ensure!(tx.execute("UPDATE messages SET tracking=?,status=CASE WHEN status='done' THEN status ELSE 'running' END
+            let args = params![field(v, "tracking")?, id, field(v, "attempt")?];
+            let changed=tx.execute("UPDATE messages SET tracking=?,status=CASE WHEN status='done' THEN status ELSE 'running' END
                 WHERE id=? AND attempt=? AND status IN ('starting','running','done')",
-                params![field(v,"tracking")?,id,field(v,"attempt")?])?==1,"任务已更新");
+                args)?;
+            ensure!(changed==1 || tx.execute("UPDATE followup_jobs SET tracking=?,status=CASE WHEN status='done' THEN status ELSE 'running' END
+                WHERE id=? AND attempt=? AND status IN ('starting','running','done')",args)?==1,"任务已更新");
         }
         "finish" | "review" => {
             let state = if op == "finish" { "done" } else { "review" };
-            ensure!(tx.execute("UPDATE messages SET status=?,answer=? WHERE id=? AND attempt=? AND status IN ('starting','running')",
-                params![state,field(v,"answer")?,id,field(v,"attempt")?])?==1,"任务已更新");
+            let answer = field(v, "answer")?;
+            let attempt = field(v, "attempt")?;
+            let changed=tx.execute("UPDATE messages SET status=?,answer=? WHERE id=? AND attempt=? AND status IN ('starting','running')",
+                params![state,answer,id,attempt])?;
+            if changed == 0 {
+                if op == "finish" {
+                    crate::conversation::finish_followup(&tx, id, attempt, answer)?;
+                } else {
+                    ensure!(tx.execute("UPDATE followup_jobs SET status='review',error=? WHERE id=? AND attempt=? AND status IN ('starting','running')",
+                        params![answer,id,attempt])?==1,"任务已更新");
+                }
+            }
         }
         "recover" => {
             tx.execute("UPDATE messages SET status='review',answer='启动回执待核对' WHERE status='starting'",[])?;
+            tx.execute("UPDATE followup_jobs SET status='review',error='启动回执待核对' WHERE status='starting'",[])?;
         }
         "inspect_run" => {
-            ensure!(tx.execute("UPDATE messages SET status='review',answer='主人已接手核对执行结果' WHERE id=? AND status='running'",[id])?==1,"任务当前不在执行中");
+            let changed=tx.execute("UPDATE messages SET status='review',answer='主人已接手核对执行结果' WHERE id=? AND status='running'",[id])?;
+            ensure!(changed==1 || tx.execute("UPDATE followup_jobs SET status='review',error='主人已接手核对执行结果' WHERE id=? AND status='running'",[id])?==1,"任务当前不在执行中");
         }
         "prefer_share" => {
             let ip: std::net::IpAddr = field(v, "ip")?.parse()?;

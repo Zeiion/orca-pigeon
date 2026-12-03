@@ -6,6 +6,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
@@ -214,6 +215,129 @@ def exercise(home):
             assert call("/a2a/botbox/tasks/" + job["id"], token=auto_token)[1][
                 "artifacts"
             ][0]["parts"] == [{"text": "Checked"}]
+
+            route = {
+                "kind": "new",
+                "agent": "codex",
+                "workspace": "studio",
+                "model": "review-model",
+            }
+            owner(
+                "conversation_settings",
+                box="botbox",
+                thread=job["id"],
+                context="Private checklist",
+                responder=route,
+            )
+            later = call(
+                auto_send,
+                message("again", "One more", contextId=started["contextId"]),
+                auto_token,
+            )[1]["task"]
+            owner(
+                "conversation_settings",
+                box="botbox",
+                thread=later["id"],
+                context="New checklist",
+                responder={"kind": "manual"},
+            )
+            ready = owner("next")
+            assert (
+                ready["id"] == later["id"]
+                and json.loads(ready["target"]) == route
+                and ready["context"] == "Private checklist"
+            )
+            owner(
+                "finish",
+                id=ready["id"],
+                attempt=ready["attempt"],
+                answer="Second answer",
+            )
+            assert "checklist" not in json.dumps(
+                call("/a2a/botbox/tasks", token=auto_token)[1]
+            )
+            assert (
+                owner("snapshot", box="botbox", thread=job["id"])["thread"]["settings"][
+                    "context"
+                ]
+                == "New checklist"
+            )
+
+            # A guest can continue this thread without triggering its saved agent.
+            owner("box", box="guestbox", guests=True, guestQuota=12)
+            key = str(uuid.uuid4())
+            req = call(
+                "/v1/inboxes/guestbox/requests",
+                {"body": "Opening"},
+                **{"Idempotency-Key": key},
+            )[1]
+            scope = {"box": "guestbox", "thread": req["id"]}
+            owner(
+                "conversation_settings", **scope, context="Owner only", responder=route
+            )
+            owner("reply", id=req["id"], answer="First answer")
+            path = "/v1/requests/" + req["id"]
+
+            def append(text):
+                code, response = call(
+                    path + "/messages",
+                    {"body": text},
+                    Authorization="Receipt " + key,
+                    **{"Idempotency-Key": str(uuid.uuid4())},
+                )
+                assert code == 201, response
+                return response["seq"]
+
+            turn = append("A follow-up")
+            assert not owner("next")
+            owner("dispatch_followup", **scope, turn=turn)
+            ready = owner("next")
+            assert (
+                ready["body"] == "A follow-up"
+                and ready["context"] == "Owner only"
+                and json.loads(ready["target"]) == route
+            )
+            assert [e["body"] for e in ready["history"]] == ["Opening", "First answer"]
+            owner(
+                "finish",
+                id=ready["id"],
+                attempt=ready["attempt"],
+                answer="Second answer",
+            )
+            assert (
+                call(path, Authorization="Receipt " + key)[1]["answer"]
+                == "First answer"
+            )
+            history = call(path + "/messages", Authorization="Receipt " + key)[1]
+            assert history["messages"][-1][
+                "body"
+            ] == "Second answer" and "Owner only" not in json.dumps(history)
+            owner("access", box="guestbox", id="ip:127.0.0.1", trusted=True, auto=True, inheritQuota=True)
+            append("Automatic follow-up")
+            ready = owner("next")
+            assert (
+                ready["body"] == "Automatic follow-up"
+                and ready["context"] == "Owner only"
+            )
+            owner(
+                "follow_up",
+                box="guestbox",
+                id=req["id"],
+                key=str(uuid.uuid4()),
+                body="I handled it",
+            )
+            owner(
+                "finish", id=ready["id"], attempt=ready["attempt"], answer="Superseded"
+            )
+            assert (
+                call(path + "/messages", Authorization="Receipt " + key)[1]["messages"][
+                    -1
+                ]["body"]
+                == "I handled it"
+            )
+            print(
+                "Conversation routing, context snapshots and private follow-up replies passed"
+            )
 
             if cli := os.environ.get("A2ACLI_BIN"):
                 _, cli_token = grant("inbox")

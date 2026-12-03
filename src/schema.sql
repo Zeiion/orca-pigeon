@@ -206,6 +206,51 @@ CREATE TABLE IF NOT EXISTS friend_chat (
 CREATE INDEX IF NOT EXISTS friend_chat_thread ON friend_chat (box, friend, seq);
 CREATE INDEX IF NOT EXISTS friend_chat_due ON friend_chat (incoming, next_check, seq);
 
+CREATE TABLE IF NOT EXISTS conversation_settings (
+    box TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    context TEXT NOT NULL,
+    responder TEXT,
+    PRIMARY KEY (box, sender, scope)
+);
+CREATE TABLE IF NOT EXISTS dispatch_context (
+    request_id TEXT PRIMARY KEY,
+    context TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS followup_jobs (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    turn_seq INTEGER NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    target TEXT NOT NULL,
+    context TEXT NOT NULL,
+    attempt TEXT,
+    tracking TEXT,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS followups_by_request ON followup_jobs(request_id,turn_seq);
+CREATE INDEX IF NOT EXISTS followups_dispatch_status ON followup_jobs(status);
+CREATE INDEX IF NOT EXISTS messages_dispatch_status ON messages(status);
+CREATE TRIGGER IF NOT EXISTS remove_followup_jobs AFTER DELETE ON messages
+BEGIN
+    DELETE FROM followup_jobs WHERE request_id=OLD.id;
+END;
+CREATE VIEW IF NOT EXISTS dispatch_jobs AS
+    SELECT id,id AS request_id,NULL AS turn_seq,target,status,created,rowid AS position FROM messages
+    UNION ALL
+    SELECT j.id,j.request_id,j.turn_seq,j.target,j.status,t.created,j.turn_seq FROM followup_jobs j
+    JOIN request_turns t ON t.seq=j.turn_seq;
+CREATE TRIGGER IF NOT EXISTS remove_request_settings AFTER DELETE ON messages
+BEGIN
+    DELETE FROM dispatch_context WHERE request_id=OLD.id;
+    DELETE FROM conversation_settings WHERE box=OLD.box AND sender=OLD.sender AND scope='request:'||OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS remove_source_settings AFTER DELETE ON grants
+BEGIN
+    DELETE FROM conversation_settings WHERE box=OLD.box AND sender=OLD.id;
+END;
+
 CREATE TRIGGER IF NOT EXISTS restore_ip_usage AFTER INSERT ON grants
 WHEN NEW.id GLOB 'ip:*'
 BEGIN

@@ -21,12 +21,13 @@ WORKER = """
 import { createInterface } from 'node:readline'
 import activate, { deactivate } from './src/worker.mjs'
 
-let handle, statusBar
+let handle, statusBar, launch
 const notices = []
 await activate({
   storage: { get: async () => undefined },
   panels: { handle: (_, fn) => { handle = fn }, post: async () => {} },
   host: { call: async (op, data) => {
+    if (op === 'agent.launch') { launch = data; return { terminalId: 'test-orca-terminal' } }
     if (op === 'notifications.show') {
       notices.push(data)
       return { delivered: true }
@@ -40,7 +41,8 @@ try {
   for await (const line of createInterface({ input: process.stdin })) {
     try {
       const req = JSON.parse(line)
-      const result = req.op === 'test_status' ? statusBar ?? null :
+      const result = req.op === 'test_launch' ? launch ?? null :
+        req.op === 'test_status' ? statusBar ?? null :
         req.op === 'test_notices' ? notices : await handle(req)
       console.log(JSON.stringify({ result }))
     } catch (error) {
@@ -201,6 +203,23 @@ def check_paired_route(root):
         bob.call("friend_send", id=contact, body="Design review")
         alice.call("friend_send", id=invite["id"], body="For Bob")
         bob.wait_for(contact, "For Bob", "pending")
+        [incoming] = bob.call("snapshot")["messages"]
+        bob.call("conversation_settings", thread=incoming["id"], context="Bob's private project brief",
+                 responder={"kind": "new", "workspace": "design-studio", "agent": "codex"})
+        bob.call("dispatch", id=incoming["id"])
+        deadline = time.monotonic() + 15
+        while not (launch := bob.call("test_launch")):
+            assert time.monotonic() < deadline
+            time.sleep(.1)
+        assert launch["agent"] == "codex" and launch["workspaceId"] == "design-studio"
+        prompt = launch["prompt"]
+        assert "Bob's private project brief" in prompt and "For Bob" in prompt
+        callback = prompt.split(" answer ")[-1].split()
+        assert callback[0] == incoming["id"]
+        subprocess.run([bob.env["PIGEON_BIN"], "answer", *callback[:2], "Reviewed in Studio"],
+                       env=bob.env, capture_output=True, check=True)
+        answer = alice.wait_for(invite["id"], "For Bob", "done")
+        assert answer["answer"] == "Reviewed in Studio" and "private project brief" not in str(answer)
         deadline = time.monotonic() + 15
         while not (messages := alice.call("snapshot")["messages"]):
             assert time.monotonic() < deadline
@@ -245,6 +264,13 @@ def check_topics(root):
             assert not peer.call("snapshot", friend=friend, topic="general")["chat"]
 
         request_id = next(m["id"] for m in bob.call("snapshot")["messages"] if m["body"] == "First topic")
+        responder = {"kind": "bot", "id": "design", "chat": "design-thread"}
+        bob.call("conversation_settings", friend=alice_id, topic=one, context="Design review notes", responder=responder)
+        topic_settings = bob.call("snapshot", friend=alice_id, topic=one)["topicSettings"]
+        assert topic_settings == bob.call("snapshot", thread=request_id)["thread"]["settings"]
+        assert topic_settings["responder"] == responder and topic_settings["context"] == "Design review notes"
+        assert not bob.call("snapshot", friend=alice_id, topic=two)["topicSettings"]["context"]
+        assert not alice.call("snapshot", friend=bob_id, topic=one)["topicSettings"]["context"]
         bob.call("reply", id=request_id, answer="Received")
         answer = alice.wait_for(bob_id, "First topic", "done", topic=one)
         local = bob.wait_for(alice_id, "First topic", "done", topic=one)

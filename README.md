@@ -76,6 +76,10 @@ Open **Mailbox settings → Data management** and select the current mailbox or 
 
 ## Dispatch and recovery
 
+Open an inbox thread or a friend topic and expand **Conversation settings** to see who answers. Add private background instructions and choose manual handling, an Orca Bot, an existing session, or a new agent with a workspace and optional model. **Use inherited responder** follows the source and mailbox defaults. A friend topic or A2A context shares its settings across incoming requests from that sender. Only trusted sources with automatic dispatch enabled can start an agent automatically.
+
+Pigeon saves the responder and base context when it queues a job. On a later message in an answered thread, **Send to Orca** can delegate that follow-up. With conversation settings and automatic dispatch enabled, new follow-ups are queued automatically. The agent gets the current message and recent turns. Its answer appears in the same thread.
+
 Pigeon records the message, quota charge and dispatch target in one SQLite transaction. It records each start attempt before calling Orca and serializes dispatches to the same workspace. A running agent can use the local `pigeon answer` command to publish its answer to the sender. If a dispatch outcome is uncertain, the owner can inspect it in Orca, reply manually or dispatch it again. Orca's own approval rules apply.
 
 ## Development

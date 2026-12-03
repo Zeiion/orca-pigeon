@@ -209,9 +209,16 @@ test('read and continue an answered inbox conversation, including older undated 
     { seq: 4, author: 'owner', body: 'Latest answer', created: 1700000030 },
   ]
   const key = 'a0ceab02-99af-4d57-8bfa-1812eb00de55'
+  const settings = { scope: 'request', context: '', automatic: false, responder: null, inherited: null }
   const host = mockHost({
     requests: {
       pigeon({ op, data }) {
+        if (op === 'targets') return { agents: [{ value: 'codex', label: 'Codex' }], workspaces: [{ value: 'studio', label: 'Studio' }], bots: [], sessions: [] }
+        if (op === 'conversation_settings') {
+          assert.deepEqual(data, { box: 'inbox', thread: message.id, context: 'Design background', responder: {kind:'new',agent:'codex',workspace:'studio',model:'review'} })
+          Object.assign(settings, { context: data.context, responder: data.responder })
+          return {}
+        }
         if (op === 'newMessageKey') return key
         if (op === 'follow_up') {
           assert.deepEqual(data, { box: 'inbox', id: message.id, body: 'One more thing', key })
@@ -226,7 +233,7 @@ test('read and continue an answered inbox conversation, including older undated 
           grants: [],
           interfaces: [],
           service: { online: true },
-          thread: data.thread === message.id ? { message, entries, hasOlder: false } : null,
+          thread: data.thread === message.id ? { message, entries, hasOlder: false, settings } : null,
         }
       },
     },
@@ -235,6 +242,19 @@ test('read and continue an answered inbox conversation, including older undated 
   try {
     await view.press({ text: 'Inbox' })
     await view.press({ label: '10.0.0.8' })
+    const editor = { type: 'ListItem', label: 'Conversation settings' }
+    await view.press(editor)
+    await view.type({ label: 'Base context' }, 'Design background')
+    await view.select({ label: 'Conversation responder' }, 'new')
+    await view.select({ label: 'Agent' }, 'codex')
+    await view.select({ label: 'Workspace' }, 'studio')
+    await view.type({ label: 'Model' }, 'review')
+    await view.press({ text: 'Save conversation settings' })
+    await view.press(editor)
+    assert.equal(view.find({ label: 'Base context' }).props.value, 'Design background')
+    assert.equal(view.find({ label: 'Model' }).props.value, 'review')
+    assert.ok(view.find({ text: 'This source requires manual dispatch.' }))
+    await view.press({ text: 'Cancel' })
     assert.ok(view.find({ type: 'Text', text: '10.0.0.8' }))
     assert.ok(view.find({ type: 'Text', text: 'Me' }))
     assert.equal(view.find({ type: 'Box', text: 'Hello' }).props.background, 'card')

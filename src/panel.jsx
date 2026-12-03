@@ -27,6 +27,7 @@ import {
 } from 'orca'
 import { errorText, language, languages, messageTime, msg } from './i18n'
 import { ChatMessage, previewText } from './chat-message'
+import { ConversationSettings, closeConversationSettings } from './conversation-settings'
 import { LabeledInput as Input, LabeledSelect as Select, SmallTitle, UnreadBadge } from './fields'
 import { request, prepareRoute, loadRoutes, checkedTarget, Choice, RoutePicker } from './routing'
 import { socketAddress, splitAddress } from './network.mjs'
@@ -539,6 +540,15 @@ function Mail({ s }) {
   if (m) {
     const peer = senderName(m)
     const ownerActions = ['pending', 'claimed', 'review'].includes(m.status)
+    const followup = thread.followupJob
+    const dispatch = followup || m
+    const latest = thread.entries.at(-1)
+    const canDelegateTurn =
+      m.status === 'done' &&
+      read(threadBefore) === null &&
+      latest?.author === 'sender' &&
+      latest.seq > 0 &&
+      (followup?.turn !== latest.seq || followup.status === 'review')
     const action = (op, fields = {}) =>
       act(async () => {
         await request(op, { id: m.id, ...fields })
@@ -562,7 +572,13 @@ function Mail({ s }) {
       })
     return (
       <Stack gap="md">
-        <Button variant="ghost" onPress={() => set(selected, '')}>
+        <Button
+          variant="ghost"
+          onPress={() => {
+            closeConversationSettings()
+            set(selected, '')
+          }}
+        >
           {msg('Back to inbox')}
         </Button>
         <Row justify="between">
@@ -576,6 +592,15 @@ function Mail({ s }) {
               : 'Received with an invitation credential',
           )}
         </Text>
+        <ConversationSettings
+          address={{ box: m.box, thread: m.id }}
+          settings={thread.settings}
+          dispatched={dispatch.target && {
+            target: JSON.parse(dispatch.target),
+            context: followup ? followup.context : thread.dispatchedContext,
+          }}
+          act={act}
+        />
         {(thread.hasOlder || read(threadBefore) !== null) && (
           <Row wrap gap="sm">
             {thread.hasOlder && (
@@ -606,18 +631,25 @@ function Mail({ s }) {
           />
         ))}
         {m.status === 'review' && m.answer && <Text muted>{errorText(m.answer)}</Text>}
-        {m.tracking && (
+        {followup && followup.status !== 'done' && <Text muted>{msg(names[followup.status])}</Text>}
+        {followup?.error && <Text muted>{errorText(followup.error)}</Text>}
+        {followup?.status === 'review' && (
+          <Button variant="ghost" size="sm" onPress={() => action('close_followup', { id: followup.id })}>
+            {msg('Close this attempt')}
+          </Button>
+        )}
+        {dispatch.tracking && (
           <Text size="xs" muted>
-            {'Orca · ' + m.tracking}
+            {'Orca · ' + dispatch.tracking}
           </Text>
         )}
-        {m.tracking && JSON.parse(m.target)?.kind === 'new' && (
-          <Button variant="outline" onPress={() => action('focus', { id: m.tracking })}>
+        {dispatch.tracking && JSON.parse(dispatch.target)?.kind === 'new' && (
+          <Button variant="outline" onPress={() => action('focus', { id: dispatch.tracking })}>
             {msg('Open agent terminal')}
           </Button>
         )}
-        {m.status === 'running' && (
-          <Button variant="outline" onPress={() => action('inspect_run')}>
+        {dispatch.status === 'running' && (
+          <Button variant="outline" onPress={() => action('inspect_run', { id: dispatch.id })}>
             {msg('Review the result')}
           </Button>
         )}
@@ -648,23 +680,25 @@ function Mail({ s }) {
                 </Button>
               )}
             </Row>
-            {ownerActions && (
+            {(ownerActions || canDelegateTurn) && (
               <Section title="Send to Orca">
                 <Stack gap="sm">
                   <RoutePicker
                     value={read(override)}
                     change={(v) => set(override, v)}
-                    fallback="Use mailbox default"
+                    fallback="Use conversation responder"
                   />
                   <Button
                     variant="outline"
                     onPress={() =>
                       act(async () => {
-                        await request('dispatch', {
-                          id: m.id,
-                          target: checkedTarget(read(override)),
-                        })
-                        set(selected, '')
+                        const target = checkedTarget(read(override))
+                        if (canDelegateTurn) {
+                          await request('dispatch_followup', { box: m.box, thread: m.id, turn: latest.seq, target })
+                        } else {
+                          await request('dispatch', { id: m.id, target })
+                        }
+                        set(override, null)
                       })
                     }
                   >
@@ -708,9 +742,8 @@ function Mail({ s }) {
                   set(replyKey, '')
                   set(threadBefore, null)
                   set(expandedTurns, {})
-                  const previous = m.status === 'review' && m.target ? JSON.parse(m.target) : null
-                  set(override, previous)
-                  if (previous) void prepareRoute(previous)
+                  set(override, null)
+                  closeConversationSettings()
                 })
               }
             >

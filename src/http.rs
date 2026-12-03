@@ -302,6 +302,7 @@ async fn submit(
         &hash(key),
         &letter.body,
         topic.as_ref().map(|(id, title)| (*id, title.as_ref())),
+        None,
     )?;
     tx.commit()?;
     Ok((code, submission(&origin, &id, &status)))
@@ -315,15 +316,15 @@ pub(crate) fn deliver(
     idem: &str,
     body: &str,
     topic: Option<(&str, &str)>,
+    a2a: Option<(&str, &str)>,
 ) -> Api<(StatusCode, String, String)> {
-    let (allowed, remaining, target): (bool, bool, Option<String>) = tx.query_row(
+    let (allowed, remaining): (bool, bool) = tx.query_row(
         "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()),
-         quota=-1 OR used < CASE WHEN quota=-2 THEN b.guest_quota ELSE quota END,
-         CASE WHEN g.trusted AND g.auto THEN coalesce(r.target,b.target) END
-         FROM grants g JOIN boxes b ON b.name=g.box LEFT JOIN source_routes r USING(box,id)
+         quota=-1 OR used < CASE WHEN quota=-2 THEN b.guest_quota ELSE quota END
+         FROM grants g JOIN boxes b ON b.name=g.box
          WHERE g.id=? AND g.box=?",
         params![sender, name],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if !allowed {
         return Err(Error(403, "access_revoked"));
@@ -376,17 +377,26 @@ pub(crate) fn deliver(
         return Err(Error(429, "inbox_full"));
     }
     let id = secret();
-    let state = if target.is_some() {
-        "queued"
-    } else {
-        "pending"
-    };
     tx.execute(
-        "INSERT INTO messages(id,box,sender,idem,body,status,target) VALUES(?,?,?,?,?,?,?)",
-        params![id, name, sender, idem, body, state, target],
+        "INSERT INTO messages(id,box,sender,idem,body,status) VALUES(?,?,?,?,?,'pending')",
+        params![id, name, sender, idem, body],
     )?;
     if let Some((topic, title)) = topic {
         crate::friends::incoming_topic(tx, name, sender, &id, topic, title.trim())?;
+    }
+    if let Some((context, message)) = a2a {
+        tx.execute(
+            "INSERT INTO a2a_tasks(request_id,context_id,message_id) VALUES(?,?,?)",
+            params![id, context, message],
+        )?;
+    }
+    let settings = crate::conversation::Scope::request(tx, &id)?.settings(tx)?;
+    let mut state = "pending";
+    if settings.automatic
+        && let Some(destination) = settings.destination()
+    {
+        settings.queue(tx, &id, &destination)?;
+        state = "queued";
     }
     tx.execute(
         "UPDATE grants SET used=used+1 WHERE id=? AND box=?",
@@ -535,5 +545,6 @@ pub(crate) fn append_turn(
         params![id, body, key],
     )?;
     let seq = tx.last_insert_rowid() + 1;
+    crate::conversation::queue_followup(tx, id, seq, true, None)?;
     Ok((StatusCode::CREATED, seq))
 }

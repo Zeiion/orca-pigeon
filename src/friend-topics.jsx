@@ -18,6 +18,7 @@ import {
 import { LabeledInput, SmallTitle, UnreadBadge } from './fields'
 import { dateTime, errorText, msg } from './i18n'
 import { ChatMessage, previewText } from './chat-message'
+import { ConversationSettings, closeConversationSettings } from './conversation-settings'
 
 const page = atom(null)
 const before = atom(null)
@@ -50,6 +51,7 @@ export function currentChatBefore() {
 }
 
 function navigate(next) {
+  closeConversationSettings()
   set(page, next)
   set(before, null)
   set(body, '')
@@ -235,6 +237,9 @@ export function FriendTopics({ peer, s, box, back, permissions, act, request }) 
         </Button>
       </Row>
       <Heading level={3}>{heading}</Heading>
+      {!composing && !loading && (
+        <ConversationSettings address={{ box, friend: peer.id, topic: active.id }} settings={s.topicSettings} act={act} />
+      )}
       {composing && (
         <LabeledInput
           label={msg('Topic title')}

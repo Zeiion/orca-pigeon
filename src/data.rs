@@ -32,6 +32,13 @@ fn mailbox<'a>(db: &Connection, input: &'a Value) -> Result<Option<&'a str>> {
 // Each query returns one public archive record per row. Keep credentials, dispatch
 // attempts and receipt keys out of these projections, including in future schemas.
 const SECTIONS: &[(&str, &str)] = &[
+    ("conversationSettings", "SELECT json_object('box',box,'sender',sender,'scope',scope,'context',context,'responder',json(responder))
+        FROM conversation_settings WHERE ?1 IS NULL OR box=?1 ORDER BY box,sender,scope"),
+    ("dispatches", "SELECT json_object('box',m.box,'requestId',j.request_id,'turn',coalesce(j.turn_seq+1,0),
+        'status',j.status,'target',json(j.target),'context',coalesce(f.context,c.context,''))
+        FROM dispatch_jobs j JOIN messages m ON m.id=j.request_id
+        LEFT JOIN followup_jobs f ON f.id=j.id LEFT JOIN dispatch_context c ON c.request_id=j.id
+        WHERE j.target IS NOT NULL AND (?1 IS NULL OR m.box=?1) ORDER BY j.created,j.position"),
     ("mailboxes", "SELECT json_object('name',name,'guests',guests,'guestQuota',guest_quota,'target',json(target))
         FROM boxes WHERE ?1 IS NULL OR name=?1 ORDER BY name"),
     ("sources", "SELECT json_object('box',g.box,'id',g.id,'note',g.note,'trusted',g.trusted,'blocked',g.blocked,
@@ -125,6 +132,7 @@ pub fn clear(tx: &Connection, input: &Value) -> Result<()> {
         _ => bail!("未知清空方式"),
     }
     for sql in [
+        "DELETE FROM conversation_settings WHERE ?1 IS NULL OR box=?1",
         "DELETE FROM unread_messages WHERE ?1 IS NULL OR box=?1",
         "DELETE FROM friend_chat_details WHERE seq IN (SELECT seq FROM friend_chat WHERE ?1 IS NULL OR box=?1)",
         "DELETE FROM request_turns WHERE request_id IN (SELECT id FROM messages WHERE ?1 IS NULL OR box=?1)",

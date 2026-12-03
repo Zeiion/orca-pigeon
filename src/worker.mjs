@@ -160,7 +160,10 @@ async function dispatch(job, host) {
   const subject = 'Pigeon ' + job.id
   const prompt = [
     'Pigeon 内网来件。请依照当前工作区权限处理这一个请求。只把适合返回给该发送者的内容作为答复。',
-    job.body,
+    ...(job.context ? ['信箱主人为本会话设置的基础上下文：\n' + job.context] : []),
+    ...(job.history?.length ? ['同一会话的近期消息：\n' +
+      job.history.map((entry) => (entry.author === 'owner' ? '我方：' : '来信：') + entry.body).join('\n')] : []),
+    '发送者的来信：\n' + job.body,
     '完成后用以下本机命令回写回执，把最后一个参数替换为你的答复。请使用安全的参数传递，保持答复为单一参数。',
     `'${pigeon.replaceAll("'", "'\\''")}' answer ${job.id} ${job.attempt} '答复'`,
   ].join('\n\n')
@@ -462,6 +465,9 @@ export default async function activate(api) {
         'set_notification',
         'decline',
         'dispatch',
+        'dispatch_followup',
+        'close_followup',
+        'conversation_settings',
         'inspect_run',
       ].includes(op)
     )

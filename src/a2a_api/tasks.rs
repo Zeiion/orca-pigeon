@@ -129,10 +129,14 @@ pub(super) fn receive(
                 &topic_id[..32],
                 if title.is_empty() { "A2A" } else { &title },
             ));
-            let (_, id, _) = http::deliver(&tx, name, &source, &idem, &body, topic)?;
-            tx.execute(
-                "INSERT INTO a2a_tasks(request_id,context_id,message_id) VALUES(?,?,?)",
-                params![id, context, message.message_id],
+            let (_, id, _) = http::deliver(
+                &tx,
+                name,
+                &source,
+                &idem,
+                &body,
+                topic,
+                Some((&context, &message.message_id)),
             )?;
             id
         }

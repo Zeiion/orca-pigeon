@@ -55,8 +55,8 @@ function sessionLabel(session) {
   return msg(prefix) + ' · ' + session.label.replace(/^(会话|终端|Session|Terminal) · /, '')
 }
 
-function routeLabel(target, data) {
-  if (!target) return msg('Claim manually')
+export function routeLabel(target, data = read(directory)) {
+  if (!target || target.kind === 'manual') return msg('Claim manually')
   const label = (options, value) => options?.find((o) => o.value === value)?.label || value
   if (target.kind === 'bot') {
     return [
@@ -106,6 +106,7 @@ export function RoutePicker({
   change,
   fallback = 'Claim manually',
   mailboxTarget,
+  conversation = false,
   disabled = false,
 }) {
   const data = read(directory)
@@ -124,7 +125,7 @@ export function RoutePicker({
   return (
     <Stack gap="sm">
       <Select
-        label={msg(senderPolicy ? 'Handling for this sender' : 'Route requests to')}
+        label={msg(conversation ? 'Conversation responder' : senderPolicy ? 'Handling for this sender' : 'Route requests to')}
         disabled={disabled}
         value={kind}
         options={[
@@ -132,7 +133,7 @@ export function RoutePicker({
             ? [
                 {
                   value: 'inherit',
-                  label: msg('Follow mailbox ({route})', {
+                  label: msg(conversation ? 'Use inherited responder ({route})' : 'Follow mailbox ({route})', {
                     route: routeLabel(mailboxTarget, data),
                   }),
                 },
