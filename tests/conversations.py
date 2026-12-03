@@ -48,12 +48,17 @@ def check_conversations(owner, http, endpoint, home, host):
     assert sorted(r[0] for r in results) == [200, 201] and results[0][1] == results[1][1]
     snapshot = owner("snapshot", box=box, thread=mid)
     assert snapshot["unread"] == snapshot["messages"][0]["unread"] == 2
+    preview = owner("unread_preview")
+    assert preview["unread"] == owner("pulse")["unread"]
+    assert [r["body"] for r in preview["items"][:2]] == ["More from sender", "Opening"]
+    assert all(r["box"] == box and r["sender"] == host and r["created"] > 0 for r in preview["items"][:2])
     unread = [entry["unread_ticket"] for entry in snapshot["thread"]["entries"] if entry["unread_ticket"]]
     # A different mailbox, a stale snapshot, or a repeated acknowledgement cannot clear a new turn.
     assert owner("mark_read", box="inbox", tickets=unread)["changed"] == 0
     assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 1
     assert owner("mark_read", box=box, tickets=unread[:1])["changed"] == 0
     assert owner("snapshot", box=box)["unread"] == 1
+    assert owner("unread_preview")["unread"] == preview["unread"] - 1
     assert owner("pulse", takeNew=True)["newUnread"] == 1
     assert owner("pulse", takeNew=True)["newUnread"] == 0
     assert http(history, {"body": "Different"}, **auth, **next_key)[0] == 409
@@ -114,6 +119,13 @@ def check_conversations(owner, http, endpoint, home, host):
     assert (
         http(old_path, {"body": "Denied"}, **bearer, **{"Idempotency-Key": str(uuid.uuid4())})[0] == 404
     )
+    owner("box", box=box, guests=True, guestQuota=20)
+    for n in range(6):
+        assert http(path, {"body": f"Message {n}"}, **{"Idempotency-Key": str(uuid.uuid4())})[0] == 202
+    preview = owner("unread_preview")
+    assert preview["older"] and [r["body"] for r in preview["items"]] == [f"Message {n}" for n in (5, 4, 3, 2, 1)]
+    older = owner("unread_preview", before=preview["items"][-1]["cursor"])
+    assert older["items"][0]["body"] == "Message 0" and older["unread"] == preview["unread"]
 
 
 def watch_guide(http, endpoint, mid, auth, box, owner):

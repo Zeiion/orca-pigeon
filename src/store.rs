@@ -127,6 +127,34 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
     let id = v["id"].as_str().unwrap_or("");
     let mut out = json!({});
     match op {
+        "unread_preview" => {
+            let count: i64 =
+                tx.query_row("SELECT count(*) FROM unread_messages", [], |r| r.get(0))?;
+            // Limit the unread tickets before joining message bodies. A mirrored friend
+            // message has one ticket even when visible in both the inbox and a topic.
+            let mut items = rows(&tx,
+                "WITH page AS (
+                    SELECT rowid AS cursor,* FROM unread_messages WHERE rowid<? ORDER BY rowid DESC LIMIT 6
+                 )
+                 SELECT u.cursor,u.box,coalesce(nullif(g.note,''),nullif(f.name,''),
+                     CASE WHEN u.sender GLOB 'ip:*' THEN substr(u.sender,4) ELSE u.sender END) AS sender,
+                     topic.title AS topic,
+                     CASE WHEN u.incoming THEN coalesce(t.created,m.created) ELSE d.answer_created END AS created,
+                     substr(CASE WHEN u.incoming THEN coalesce(t.body,m.body) ELSE c.answer END,1,320) AS body
+                 FROM page u LEFT JOIN grants g ON g.box=u.box AND g.id=u.sender
+                 LEFT JOIN friends f ON f.box=u.box AND f.id=u.sender
+                 LEFT JOIN messages m ON m.id=u.request_id
+                 LEFT JOIN request_turns t ON u.chat_key GLOB 'turn:*' AND t.seq=CAST(substr(u.chat_key,6) AS INTEGER)
+                     AND t.request_id=u.request_id
+                 LEFT JOIN friend_chat c ON c.box=u.box AND c.friend=u.sender AND c.incoming=u.incoming AND c.msg_key=u.chat_key
+                 LEFT JOIN friend_chat_details d ON d.seq=c.seq
+                 LEFT JOIN friend_topics topic ON topic.box=c.box AND topic.friend=c.friend AND topic.id=d.topic
+                 ORDER BY u.cursor DESC",
+                [v["before"].as_i64().unwrap_or(i64::MAX)])?;
+            let older = items.len() > 5;
+            items.truncate(5);
+            out = json!({"unread":count,"items":items,"older":older});
+        }
         "conversation_settings" => crate::conversation::save(&tx, v)?,
         "clear_data" => crate::data::clear(&tx, v)?,
         "set_notification" => {

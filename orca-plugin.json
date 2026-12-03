@@ -34,6 +34,9 @@
   "pluginApi": 1,
   "main": "src/worker.mjs",
   "contributes": {
+    "commands": [
+      { "id": "previewUnread", "title": "Pigeon: Preview unread messages" }
+    ],
     "panels": [
       {
         "id": "pigeon",
@@ -48,7 +51,7 @@
       }
     ],
     "statusBarItems": [
-      { "id": "mail", "text": "Pigeon", "icon": "activity", "tooltip": "Pigeon inbox status" }
+      { "id": "mail", "text": "Pigeon", "icon": "bell", "tooltip": "Preview unread messages", "command": "previewUnread" }
     ]
   },
   "capabilities": [

@@ -23,8 +23,10 @@ import activate, { deactivate } from './src/worker.mjs'
 
 let handle, statusBar, launch
 const notices = []
+const commands = new Map()
 await activate({
   storage: { get: async () => undefined },
+  commands: { register: (id, command) => commands.set(id, command) },
   panels: { handle: (_, fn) => { handle = fn }, post: async () => {} },
   host: { call: async (op, data) => {
     if (op === 'agent.launch') { launch = data; return { terminalId: 'test-orca-terminal' } }
@@ -42,6 +44,7 @@ try {
     try {
       const req = JSON.parse(line)
       const result = req.op === 'test_launch' ? launch ?? null :
+        req.op === 'test_commands' ? [...commands.keys()] :
         req.op === 'test_status' ? statusBar ?? null :
         req.op === 'test_notices' ? notices : await handle(req)
       console.log(JSON.stringify({ result }))
@@ -165,6 +168,13 @@ def exercise(root):
             assert sum(int(n["body"].split()[0]) for n in notices) == 2
             assert all(n["title"] == "Pigeon" and n["body"] in ("1 new message", "2 new messages") for n in notices)
         assert bob.call("test_status")["tone"] == "neutral"
+        assert bob.call("test_status")["text"] == "Pigeon · 2 unread"
+        for peer, expected in ((alice, {"Hello Alice", "Received by Bob"}), (bob, {"Hello Bob", "Received by Alice"})):
+            assert "previewUnread" in peer.call("test_commands")
+            preview = json.loads(subprocess.check_output([peer.env["PIGEON_BIN"], "unread_preview"], input="{}", text=True, env=peer.env))
+            assert preview["unread"] == 2 and not preview["older"]
+            assert {row["body"] for row in preview["items"]} == expected
+            assert all(row["sender"] and row["box"] == peer.box and row["created"] > 0 for row in preview["items"])
 
     with running_pair(root, addresses) as (alice, bob):
         assert bob.call("snapshot")["notifications"] == {"desktop": True, "unreadDot": False}
@@ -184,6 +194,7 @@ def exercise(root):
             assert status["icon"] == "bell" and status["text"] == "Pigeon ● 2 unread"
             assert peer.call("test_notices") == []
             peer.call("mark_read", tickets=tickets)
+            assert peer.call("test_status")["text"] == "Pigeon · 0 unread"
             assert peer.call("snapshot")["unread"] == peer.call("snapshot")["messages"][0]["unread"] == 0
             assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]
         bob.call("friend_send", id=alice_id, body="Over quota")

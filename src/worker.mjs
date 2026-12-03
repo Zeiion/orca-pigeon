@@ -6,9 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { interfaceOptions, socketAddress, splitAddress } from './network.mjs'
 import { acceptFriend, deliverFriends, deviceName } from './peers.mjs'
 import { receiverPath as pigeon, receiverSetup, startReceiverSetup } from './receiver.mjs'
+import { statusItem, unreadPreview } from './unread-preview.mjs'
 
 const orcaCli = process.env.ORCA_CLI_COMMAND || '/usr/local/bin/orca'
-let timer, tick, friendTick, stopped, sender
+let timer, tick, friendTick, stopped, sender, preview
 
 function command(exe, args, input, timeout = 30000) {
   return new Promise((resolve, reject) => {
@@ -286,12 +287,39 @@ export default async function activate(api) {
   let recovered = false
   let clearing = false
   let lastStatus
+  let statusWrites = Promise.resolve()
   let language = await api.storage.get('language')
   let listener = await api.storage.get('listener')
+  function syncStatus(takeNew = false) {
+    const next = statusWrites.then(async () => {
+      const state = await admin('pulse', { takeNew })
+      const item = statusItem(state, language)
+      const signature = JSON.stringify(item)
+      if (!stopped && signature !== lastStatus) {
+        try {
+          await api.host.call('statusBar.update', item)
+          lastStatus = signature
+        } catch (error) {
+          api.log(error.message)
+        }
+      }
+      return state
+    })
+    statusWrites = next.catch(() => {})
+    return next
+  }
+  preview = unreadPreview({
+    fetchPage: (before) => receiverSetup().state === 'ready'
+      ? admin('unread_preview', { before })
+      : Promise.resolve({ setup: true, items: [], unread: 0, older: false }),
+    getLanguage: () => language,
+    log: (message) => api.log(message),
+  })
+  api.commands.register('previewUnread', () => { void preview.open() })
   async function initializeReceiver() {
     await admin('friend_profile', { name: deviceName })
     // Backlog belongs on the badge. Only arrivals during this session should make a banner.
-    const state = await admin('pulse', { takeNew: true })
+    const state = await syncStatus(true)
     if (listener?.autoStart && !state.online)
       await start(listener, (e) => api.log(e)).catch((e) => api.log(e.message))
   }
@@ -318,7 +346,7 @@ export default async function activate(api) {
   }
   async function poll() {
     if (stopped || receiverSetup().state !== 'ready') return
-    const s = await admin('pulse', { takeNew: true })
+    const s = await syncStatus(true)
     if (stopped) return
     const chinese = language === 'zh-CN'
     if (s.newUnread) {
@@ -334,20 +362,6 @@ export default async function activate(api) {
         .finally(() => {
           friendTick = null
         })
-    const receiving = s.online ? (chinese ? '收件中' : 'Receiving') : (chinese ? '已停止' : 'Stopped')
-    const showDot = s.unreadDot && s.unread > 0
-    const status = showDot ? (chinese ? s.unread + ' 条未读' : s.unread + ' unread') : receiving
-    const tooltip = showDot ? status + ' · ' + receiving : receiving
-    if (tooltip !== lastStatus) {
-      await api.host.call('statusBar.update', {
-        id: 'mail',
-        text: (showDot ? 'Pigeon ● ' : 'Pigeon · ') + status,
-        tooltip: 'Pigeon · ' + tooltip,
-        icon: showDot ? 'bell' : 'activity',
-        tone: showDot ? 'danger' : 'neutral',
-      })
-      lastStatus = tooltip
-    }
     if (!tick && !stopped && !clearing)
       tick = cycle()
         .catch((e) => api.log(e.message))
@@ -362,7 +376,7 @@ export default async function activate(api) {
     if (op === 'language') {
       language = data.language === 'zh-CN' ? 'zh-CN' : 'en'
       await api.storage.set('language', language)
-      lastStatus = undefined
+      if (receiverSetup().state === 'ready') await syncStatus()
       return {}
     }
     if (op === 'newMessageKey') return randomUUID()
@@ -425,7 +439,9 @@ export default async function activate(api) {
       clearing = true
       try {
         await Promise.all([tick, friendTick])
-        return await admin(op, data)
+        const result = await admin(op, data)
+        await syncStatus()
+        return result
       } finally {
         clearing = false
       }
@@ -472,13 +488,16 @@ export default async function activate(api) {
       ].includes(op)
     )
       throw new Error('未知操作')
-    return admin(op, data)
+    const result = await admin(op, data)
+    if (op === 'mark_read' || op === 'set_notification') await syncStatus()
+    return result
   })
 }
 
 export async function deactivate() {
   stopped = true
   clearInterval(timer)
+  preview?.close()
   await tick
   await friendTick
   if (sender) await orca('terminal', 'close', '--terminal', sender).catch(() => {})
