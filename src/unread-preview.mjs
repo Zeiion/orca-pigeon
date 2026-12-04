@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const dialog = fileURLToPath(new URL('./unread-dialog.js', import.meta.url))
-const icon = fileURLToPath(new URL('../assets/pigeon.png', import.meta.url))
+const popover = fileURLToPath(new URL('./unread-popover.js', import.meta.url))
 
 function countLabel(n, zh) {
   return zh ? `${n} 条未读` : `${n} unread`
@@ -28,15 +27,19 @@ function snippet(text, limit) {
   return chars.length > limit ? chars.slice(0, limit).join('').trimEnd() + '…' : chars.join('')
 }
 
-function showDialog(page, signal) {
+function showPopover(page, signal) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       '/usr/bin/osascript',
-      ['-l', 'JavaScript', dialog],
+      ['-l', 'JavaScript', popover],
       { signal },
       (error, result) => {
-        if (error) reject(error)
-        else resolve(result.trim())
+        if (error) return reject(error)
+        try {
+          resolve(JSON.parse(result))
+        } catch (error) {
+          reject(error)
+        }
       },
     )
     child.stdin.on('error', () => {})
@@ -44,12 +47,11 @@ function showDialog(page, signal) {
   })
 }
 
-// One native window at a time. Commands return immediately so Orca's command
-// timeout does not limit how long someone can read an open page.
-export function unreadPreview({ fetchPage, getLanguage, log, present = showDialog }) {
+export function unreadPreview({ fetchPage, getLanguage, log, present = showPopover }) {
   let active
   async function browse(signal) {
     const cursors = [null]
+    let anchor
     while (!signal.aborted) {
       const page = await fetchPage(cursors.at(-1))
       if (signal.aborted) return
@@ -60,7 +62,7 @@ export function unreadPreview({ fetchPage, getLanguage, log, present = showDialo
         hour: 'numeric',
         minute: '2-digit',
       })
-      const buttons = [{ action: 'close', label: zh ? '关闭' : 'Close' }]
+      const buttons = []
       if (page.older) buttons.push({ action: 'older', label: zh ? '较早消息' : 'Older messages' })
       if (cursors.length > 1 && page.unread)
         buttons.push({ action: 'newer', label: zh ? '较新消息' : 'Newer messages' })
@@ -88,9 +90,9 @@ export function unreadPreview({ fetchPage, getLanguage, log, present = showDialo
           : zh
             ? '各信箱都没有未读消息。'
             : 'All your mailboxes are caught up.'
-      const action = await present(
+      const result = await present(
         {
-          icon,
+          anchor,
           title: page.setup ? 'Pigeon' : `Pigeon · ${countLabel(page.unread, zh)}`,
           empty,
           items,
@@ -98,12 +100,18 @@ export function unreadPreview({ fetchPage, getLanguage, log, present = showDialo
         },
         signal,
       )
+      anchor = result.anchor
+      const action = result.action
       if (action === 'older' && page.older) cursors.push(page.items.at(-1).cursor)
       else if (action === 'newer' && cursors.length > 1) cursors.pop()
       else return
     }
   }
   return {
+    toggle() {
+      if (active) active.controller.abort()
+      else void this.open()
+    },
     open() {
       if (active) return active.done
       const controller = new AbortController()

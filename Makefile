@@ -17,4 +17,4 @@ package:
 	python3 scripts/package.py "$(PACKAGE_DIR)" \
 		orca-plugin.json README.md README.zh-CN.md LICENSE assets/pigeon.svg assets/pigeon.png \
 		assets/cover.jpg assets/screenshots/friend-chat.png assets/screenshots/inbox.png assets/screenshots/routing.png \
-		src/worker.mjs src/network.mjs src/peers.mjs src/panel.jsx src/friend-topics.jsx src/chat-message.jsx src/conversation-settings.jsx src/routing.jsx src/fields.jsx src/i18n.js src/receiver.mjs src/unread-preview.mjs src/unread-dialog.js
+		src/worker.mjs src/network.mjs src/peers.mjs src/panel.jsx src/friend-topics.jsx src/chat-message.jsx src/conversation-settings.jsx src/routing.jsx src/fields.jsx src/i18n.js src/receiver.mjs src/unread-preview.mjs src/unread-popover.js

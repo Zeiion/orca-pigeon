@@ -41,7 +41,7 @@ Reuse a message ID when retrying. A context ID groups related tasks. Once work h
 
 ## Receive from an HTTP client or agent
 
-Click **Pigeon** in Orca’s bottom status bar to preview unread messages across all your mailboxes. The window shows the sender, mailbox, time and a short excerpt, newest first, five messages per page. The count stays visible even if you turn off the red dot. Reading the preview keeps messages unread. Open the conversation or friend topic to mark the messages on that page as read.
+Click **Pigeon** in Orca’s bottom status bar to open a small preview above the click. It shows the sender, mailbox, time and a short excerpt for the five newest unread messages across your mailboxes. Use **Older messages** to page back. Click outside or press **Esc** to dismiss it. The count stays visible even if you turn off the red dot. Reading the preview keeps messages unread. Open the conversation or friend topic to mark the messages on that page as read.
 
 Under **Mailbox settings → Notifications**, you can switch the unread dot and desktop notifications on or off independently. Both start on. While Orca is running, new messages and replies that arrive together produce one system banner with a count. Message text stays in Pigeon. Restarting Orca restores the count without replaying banners for older mail. Your system controls banner placement and whether Orca may display notifications.
 

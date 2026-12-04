@@ -315,7 +315,7 @@ export default async function activate(api) {
     getLanguage: () => language,
     log: (message) => api.log(message),
   })
-  api.commands.register('previewUnread', () => { void preview.open() })
+  api.commands.register('previewUnread', () => preview.toggle())
   async function initializeReceiver() {
     await admin('friend_profile', { name: deviceName })
     // Backlog belongs on the badge. Only arrivals during this session should make a banner.

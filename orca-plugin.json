@@ -24,7 +24,7 @@
       "caption": "Choose where trusted requests go when they arrive."
     }
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An HTTP inbox for agent mail, team chat and local communication over a LAN. Connect an A2A client to send tasks to Orca and read replies. 内网邮箱支持局域网聊天和智能体通信。在收件箱查看邮件和回复，本地通信记录保存在自己的设备上。",
   "license": "MIT",
   "engines": {

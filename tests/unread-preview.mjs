@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { statusItem, unreadPreview } from '../src/unread-preview.mjs'
 
 test('turning off the red dot leaves the count visible', () => {
@@ -20,6 +19,7 @@ test('repeated clicks share one window and browsing older and newer is read-only
     pages = [],
     errors = []
   const actions = ['older', 'newer', 'close']
+  const anchor = { x: -180, y: 70 }
   const row = {
     cursor: 17,
     sender: 'Alice',
@@ -37,7 +37,7 @@ test('repeated clicks share one window and browsing older and newer is read-only
     log: (e) => errors.push(e),
     present: async (page) => {
       pages.push(page)
-      return actions.shift()
+      return { action: actions.shift(), anchor }
     },
   })
   const opening = preview.open()
@@ -47,11 +47,11 @@ test('repeated clicks share one window and browsing older and newer is read-only
   assert.deepEqual(reads, [null, 17, null])
   assert.deepEqual(
     pages.map((p) => p.buttons.map((b) => b.action)),
-    [
-      ['close', 'older'],
-      ['close', 'newer'],
-      ['close', 'older'],
-    ],
+    [['older'], ['newer'], ['older']],
+  )
+  assert.deepEqual(
+    pages.map((page) => page.anchor),
+    [undefined, anchor, anchor],
   )
   assert.equal(pages[0].items[0].body, 'Sample message')
   assert.match(pages[0].items[0].details, /work · Design · /)
@@ -65,11 +65,11 @@ test('empty preview and shutdown during a read', async () => {
     log: assert.fail,
     present: async (page) => {
       pages.push(page)
-      return 'close'
+      return { action: 'close' }
     },
   })
   const opening = preview.open()
-  preview.close()
+  preview.toggle()
   await opening
   assert.equal(pages.length, 0)
   await preview.open()
@@ -78,19 +78,23 @@ test('empty preview and shutdown during a read', async () => {
 })
 
 test(
-  'native macOS preview renders messages and returns the clicked button',
+  'native status popover fits the clicked screen and routes pagination during menu tracking',
   { skip: process.platform !== 'darwin' },
   () => {
-    const script = readFileSync(new URL('../src/unread-dialog.js', import.meta.url), 'utf8')
-    // Click our fixture window's own button on its modal event loop.
+    const script = readFileSync(new URL('../src/unread-popover.js', import.meta.url), 'utf8')
     const clickOlder = `
-    const original = makeAlert
-    makeAlert = function(page) {
-      const alert = original(page)
-      if (Number(alert.accessoryView.subviews.count) !== page.items.length * 3) throw Error('Missing labels')
-      const timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(0.1, false, () => alert.buttons.objectAtIndex(1).performClick(null))
-      $.NSRunLoop.mainRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode)
-      return alert
+    const original = makeMenu
+    makeMenu = function(page, target) {
+      const menu = original(page, target)
+      if (Number(menu.itemAtIndex(2).view.subviews.count) !== 3) throw Error('Missing preview labels')
+      const edge = menuOrigin({x:-1198,y:24}, {width:310,height:360}, $.NSMakeRect(-1200,0,1200,900))
+      if (edge.x !== -1196 || edge.y !== 394) throw Error('Incorrect display anchor')
+      const timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(0.2, false, () => {
+        menu.performActionForItemAtIndex(Number(menu.numberOfItems)-1)
+        menu.cancelTrackingWithoutAnimation
+      })
+      $.NSRunLoop.mainRunLoop.addTimerForMode(timer, $.NSEventTrackingRunLoopMode)
+      return menu
     }`
     const result = spawnSync(
       '/usr/bin/osascript',
@@ -101,16 +105,14 @@ test(
         input: JSON.stringify({
           title: 'Pigeon · 6 unread',
           empty: '',
-          icon: fileURLToPath(new URL('../assets/pigeon.png', import.meta.url)),
           items: [{ sender: 'Alice', details: 'work · Design', body: 'Sample “message”' }],
-          buttons: [
-            { label: 'Close', action: 'close' },
-            { label: 'Older messages', action: 'older' },
-          ],
+          buttons: [{ label: 'Older messages', action: 'older' }],
         }),
       },
     )
     assert.equal(result.status, 0, result.error?.message || result.stderr)
-    assert.equal(result.stdout.trim(), 'older')
+    const response = JSON.parse(result.stdout)
+    assert.equal(response.action, 'older')
+    assert.ok(Number.isFinite(response.anchor.x) && Number.isFinite(response.anchor.y))
   },
 )
