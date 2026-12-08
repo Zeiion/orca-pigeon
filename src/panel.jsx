@@ -1577,26 +1577,27 @@ function MailboxNavigation({ view }) {
 
 function ReceiverSetup({ setup }) {
   const building = setup.state === 'building'
+  const downloading = setup.state === 'downloading'
   const failed = setup.state === 'error'
   return (
     <Stack gap="sm">
       <Heading level={3}>{msg('Receiver setup')}</Heading>
       <Text>
-        {msg(
-          'Pigeon builds its receiver on this Mac. You need Rust with Cargo and Apple’s Command Line Tools. The first build downloads the dependency versions pinned in Cargo.lock.',
-        )}
+        {msg(setup.prebuilt
+          ? 'Download the Apple Silicon receiver from the Pigeon GitHub release. Pigeon verifies it and saves it on this Mac for offline use.'
+          : 'Pigeon builds its receiver on this Mac. You need Rust with Cargo and Apple’s Command Line Tools. The first build downloads the dependency versions pinned in Cargo.lock.')}
       </Text>
-      <Link href="https://rustup.rs">{msg('Install Rust and Cargo')}</Link>
+      {!setup.prebuilt && <Link href="https://rustup.rs">{msg('Install Rust and Cargo')}</Link>}
       {failed && (
         <Callout tone="danger" title={msg('Receiver setup failed')}>
           {setup.detail && <Text>{errorText(setup.detail)}</Text>}
         </Callout>
       )}
-      {building ? (
-        <Spinner label={msg('Building the receiver…')} />
+      {building || downloading ? (
+        <Spinner label={msg(downloading ? 'Downloading the receiver…' : 'Building the receiver…')} />
       ) : (
         <Button disabled={read(busy)} onPress={() => act(() => request('setupReceiver'))}>
-          {failed ? msg('Retry setup') : msg('Set up receiver')}
+          {msg(failed ? 'Retry setup' : setup.prebuilt ? 'Download receiver' : 'Set up receiver')}
         </Button>
       )}
     </Stack>

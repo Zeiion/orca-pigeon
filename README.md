@@ -14,7 +14,9 @@ A standard A2A 1.0 client can send “Could you review this patch?” and read t
 
 In Orca 1.4.283 or later, open **Settings → Plugins** and search for **Pigeon**. When the community listing appears, select it, review the requested permissions and install it. You can also search the public directory. [Orca plugin marketplace](https://orca.dev/plugins)
 
-Open Pigeon from the sidebar and click **Set up receiver**. This one-time build needs Rust with Cargo and Apple's Command Line Tools. Pigeon compiles the included Rust source, fetching the dependency versions pinned in `Cargo.lock` from crates.io as needed. After setup, click **Start receiving**. The receiver can restart and exchange messages on the LAN without internet access.
+On an Apple Silicon Mac, open Pigeon and select **Download receiver** if offered. Pigeon downloads the matching release once, verifies its SHA-256 checksum, and keeps it for offline use. Click **Start receiving**. This path requires only Orca and macOS.
+
+For an offline installation, or if your installed version only offers a source build, download `Pigeon-macOS-arm64.zip`, extract it, and install the extracted `Pigeon` folder with `orca plugin install /path/to/Pigeon`. The ZIP includes the receiver. Intel Macs currently use **Set up receiver** and need Rust, Cargo and Apple’s Command Line Tools for the first build. Colleagues sending mail over HTTP only need an HTTP client. [Apple Silicon release package](https://github.com/Zeiion/orca-pigeon/releases/latest/download/Pigeon-macOS-arm64.zip)
 
 The panel opens in English. To switch to Simplified Chinese, open the settings icon at the upper right and choose **Language**. The database and receiver certificates live in `~/.pigeon`.
 
@@ -84,7 +86,7 @@ Pigeon records the message, quota charge and dispatch target in one SQLite trans
 
 ## Development
 
-For a local development copy, run `orca plugin dev load . --json`, open Pigeon and choose **Set up receiver**. Pigeon builds a receiver for the current source and caches it under `~/.pigeon/receivers/`.
+For a local development copy, run `orca plugin dev load . --json` and open Pigeon. A change to the receiver sources selects a local Cargo build. Each build is cached under `~/.pigeon/receivers/`. When publishing a new native build, record its platform, source digest and the published ZIP’s SHA-256 in `src/receiver.mjs` before offering it for download.
 
 ```sh
 make test

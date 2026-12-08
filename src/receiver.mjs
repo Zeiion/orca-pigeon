@@ -1,14 +1,23 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bundled = join(root, 'bin', 'pigeon')
 const storage = resolve(process.env.PIGEON_HOME || join(os.homedir(), '.pigeon'), 'receivers')
+const run = promisify(execFile)
+const releases = {
+  'darwin-arm64': {
+    sourceDigest: 'f11667420f9b67a3d2dd462edb8573b5f38735ac6e179c3a8d345a311b3c416f',
+    url: 'https://github.com/Zeiion/orca-pigeon/releases/download/v0.1.1/Pigeon-macOS-arm64.zip',
+    sha256: '80ccec7d4f0b62d17e8bfddc2359afc7636f4dfc4bba92232fe07c7a3e828ca4',
+  },
+}
 
 function executable(path) {
   try {
@@ -19,7 +28,7 @@ function executable(path) {
   }
 }
 
-function sourceKey() {
+function receiverSource() {
   const { version } = JSON.parse(readFileSync(join(root, 'orca-plugin.json'), 'utf8'))
   if (!/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) throw Error('Invalid plugin version')
   const inputs = ['Cargo.toml', 'Cargo.lock']
@@ -37,16 +46,22 @@ function sourceKey() {
     const contents = readFileSync(join(root, path))
     hash.update(path + '\0' + contents.length + '\0').update(contents)
   }
-  return [version, process.platform, process.arch, hash.digest('hex')].join('-')
+  const digest = hash.digest('hex')
+  const platform = `${process.platform}-${process.arch}`
+  const release = releases[platform]
+  return {
+    key: `${version}-${platform}-${digest}`,
+    release: release?.sourceDigest === digest ? release : undefined,
+  }
 }
 
 function locate() {
   if (process.env.PIGEON_BIN) return { path: resolve(process.env.PIGEON_BIN) }
   if (executable(bundled)) return { path: bundled }
   try {
-    const key = sourceKey()
+    const { key, release } = receiverSource()
     const cache = join(storage, key)
-    return { path: join(cache, 'bin', 'pigeon'), key, cache }
+    return { path: join(cache, 'bin', 'pigeon'), key, cache, release }
   } catch (error) {
     return { path: bundled, error: 'Receiver sources are unavailable: ' + error.message }
   }
@@ -59,7 +74,26 @@ const listeners = new Set()
 
 export function receiverSetup() {
   if (executable(receiverPath)) return { state: 'ready', detail: '' }
-  return status.state === 'ready' ? { state: 'missing', detail: '' } : { ...status }
+  const setup = status.state === 'ready' ? { state: 'missing', detail: '' } : { ...status }
+  return receiver.release ? { ...setup, prebuilt: true } : setup
+}
+
+async function download(staging, release) {
+  const archive = join(staging, 'release.zip')
+  await run('/usr/bin/curl', [
+    '--disable', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
+    '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '120',
+    '--max-filesize', '33554432', '--output', archive, release.url,
+  ]).catch((error) => {
+    throw Error(error.stderr?.trim() || 'Receiver download failed.')
+  })
+  const digest = createHash('sha256').update(await readFile(archive)).digest('hex')
+  if (digest !== release.sha256) throw Error('The receiver download failed its SHA-256 check.')
+  const { stdout } = await run('/usr/bin/unzip', ['-p', archive, 'Pigeon/bin/pigeon'], {
+    encoding: 'buffer', maxBuffer: 32 * 1024 * 1024,
+  })
+  await mkdir(join(staging, 'bin'))
+  await writeFile(join(staging, 'bin', 'pigeon'), stdout, { mode: 0o700 })
 }
 
 async function compile(staging) {
@@ -96,8 +130,9 @@ async function install() {
   if (executable(receiverPath)) return
   const staging = await mkdtemp(join(receiver.cache, '.install-'))
   try {
-    await compile(staging)
-    if (sourceKey() !== receiver.key) throw Error('The plugin was updated during setup. Reopen Pigeon.')
+    if (receiver.release) await download(staging, receiver.release)
+    else await compile(staging)
+    if (receiverSource().key !== receiver.key) throw Error('The plugin was updated during setup. Reopen Pigeon.')
     const binary = join(staging, 'bin', 'pigeon')
     if (!executable(binary)) throw Error('Cargo did not install an executable receiver.')
     await rename(binary, receiverPath)
@@ -112,15 +147,15 @@ function publish(state, detail = '') {
     const update = { ...status }
     Promise.resolve().then(() => notify(update)).catch(() => {})
   }
-  if (state !== 'building') listeners.clear()
+  if (state === 'ready' || state === 'error') listeners.clear()
 }
 
 export function startReceiverSetup(onChange) {
   const current = receiverSetup()
   if (current.state === 'ready') return current
   if (typeof onChange === 'function') listeners.add(onChange)
-  if (current.state !== 'building') {
-    publish('building')
+  if (current.state === 'missing' || current.state === 'error') {
+    publish(receiver.release ? 'downloading' : 'building')
     install().then(() => publish('ready'), (error) => publish('error', error.message))
   }
   return receiverSetup()

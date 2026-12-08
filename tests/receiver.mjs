@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import fsPromises, { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
-function launch(module) {
+function launch(module, expectedState = 'building') {
   let finish
   const completed = new Promise((resolve) => { finish = resolve })
   const initial = module.startReceiverSetup((update) => {
-    if (update.state !== 'building') finish(update)
+    if (update.state === 'ready' || update.state === 'error') finish(update)
   })
-  assert.equal(initial.state, 'building')
+  assert.equal(initial.state, expectedState)
   return completed
 }
 
@@ -92,4 +96,62 @@ fn main() {
   assert.equal(offline.startReceiverSetup().state, 'ready')
   process.env.PIGEON_BIN = first.receiverPath
   assert.equal((await load('override')).receiverPath, first.receiverPath)
+})
+
+test('public receiver sets up without Rust, restarts offline and receives a request', {
+  skip: process.env.PIGEON_TEST_RELEASE_DOWNLOAD !== '1', timeout: 180000,
+}, async (t) => {
+  const area = await mkdtemp(join(os.tmpdir(), 'pigeon-release-'))
+  t.after(() => rm(area, { recursive: true, force: true }))
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['PIGEON_HOME', 'PIGEON_BIN', 'PATH', 'HOME', 'HTTPS_PROXY']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  process.env.HOME = area
+  process.env.PATH = '/usr/bin:/bin'
+  process.env.PIGEON_HOME = join(area, 'mail')
+  delete process.env.PIGEON_BIN
+
+  const receiver = await import('../src/receiver.mjs')
+  assert.equal(receiver.receiverSetup().prebuilt, true)
+  const corrupt = t.mock.method(fsPromises, 'readFile', async () => Buffer.from('damaged ZIP'))
+  syncBuiltinESMExports()
+  try {
+    const failed = await launch(receiver, 'downloading')
+    assert.equal(failed.state, 'error')
+    assert.match(failed.detail, /SHA-256/)
+    assert.equal(existsSync(receiver.receiverPath), false)
+  } finally {
+    corrupt.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const ready = await launch(receiver, 'downloading')
+  assert.equal(ready.state, 'ready', ready.detail)
+
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:1'
+  const cached = await import('../src/receiver.mjs?offline')
+  assert.equal(cached.startReceiverSetup().state, 'ready')
+  const server = spawn(cached.receiverPath, ['serve', '127.0.0.1:0', '--keep'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  try {
+    const reader = createInterface({ input: server.stdout })
+    const line = await reader[Symbol.asyncIterator]().next()
+    assert.equal(line.done, false, 'Receiver exited before reporting its HTTPS address')
+    const { origin, cert } = JSON.parse(line.value)
+    const result = execFileSync('/usr/bin/curl', ['--disable', '--fail', '--silent', '--show-error',
+      '--noproxy', '*', '--cacert', cert, '-H', 'Content-Type: application/json', '-H',
+      'Idempotency-Key: ' + randomUUID(), '--data', '{"body":"No Rust required"}',
+      origin + '/v1/inboxes/inbox/requests'], { encoding: 'utf8' })
+    assert.ok(JSON.parse(result).id)
+    const snapshot = JSON.parse(execFileSync(cached.receiverPath, ['snapshot'], { encoding: 'utf8' }))
+    assert.equal(snapshot.messages[0].body, 'No Rust required')
+  } finally {
+    if (server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, 'exit')
+      server.kill()
+      await exited
+    }
+  }
 })

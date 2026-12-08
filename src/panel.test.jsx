@@ -2,6 +2,22 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { interfaceOptions, socketAddress, splitAddress } from './network.mjs'
 
+test('download the published receiver on Apple Silicon', async () => {
+  let state = 'missing'
+  const host = mockHost({ requests: { pigeon({ op }) {
+    if (op === 'setupReceiver') state = 'downloading'
+    return { setup: { state, prebuilt: true, detail: '' } }
+  } } })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(!view.find({ text: 'Install Rust and Cargo' }))
+    await view.press({ text: 'Download receiver' })
+    assert.ok(view.find({ type: 'Spinner', label: 'Downloading the receiver…' }))
+  } finally {
+    await view.unmount()
+  }
+})
+
 test('prepare the receiver, retry in Chinese, and open the mailbox when the worker is ready', async () => {
   let state = 'missing'
   let attempts = 0

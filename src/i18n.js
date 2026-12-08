@@ -75,6 +75,12 @@ const chinese = {
   'Pigeon builds its receiver on this Mac. You need Rust with Cargo and Apple’s Command Line Tools. The first build downloads the dependency versions pinned in Cargo.lock.':
     'Pigeon 会在这台 Mac 上编译收件服务。请先安装 Rust（含 Cargo）和 Apple 命令行开发工具。首次编译会下载 Cargo.lock 中锁定版本的依赖。',
   'Install Rust and Cargo': '安装 Rust 和 Cargo',
+  'Download the Apple Silicon receiver from the Pigeon GitHub release. Pigeon verifies it and saves it on this Mac for offline use.':
+    '从 Pigeon 的 GitHub 发布页下载适用于 Apple 芯片的收件服务。Pigeon 会校验文件并保存到这台 Mac，之后可以离线使用。',
+  'Download receiver': '下载收件服务',
+  'Downloading the receiver…': '正在下载收件服务…',
+  'Receiver download failed.': '收件服务下载失败。',
+  'The receiver download failed its SHA-256 check.': '收件服务安装包的 SHA-256 校验失败。',
   'Receiver setup failed': '收件服务准备失败',
   'Building the receiver…': '正在编译收件服务…',
   'Set up receiver': '准备收件服务',

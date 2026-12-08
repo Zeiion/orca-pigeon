@@ -14,7 +14,9 @@ Pigeon 给 Orca 加了一个内网邮箱，方便同事在局域网聊天，也�
 
 在 Mac 上打开 Orca 1.4.283 或更新版本，进入「设置 → 插件」，搜索 **Pigeon**。看到社区插件条目后，选中它，核对所需权限并安装。也可以在公开目录中搜索。[Orca 插件市场](https://orca.dev/plugins)
 
-从侧栏打开 Pigeon，首次使用时点「准备收件服务」（Set up receiver）。本机需要 Rust（含 Cargo）和 Apple 命令行开发工具。Pigeon 会编译插件自带的 Rust 源码，按需从 crates.io 获取 `Cargo.lock` 锁定版本的依赖。完成后点「启用收件服务」。之后即使没有互联网连接，也可以重启收件服务并在局域网内收发消息。
+在 Apple 芯片的 Mac 上，打开 Pigeon。如果面板显示「下载收件服务」，点一下即可。Pigeon 会下载匹配的发行包，校验 SHA-256 并缓存在本机。随后点「启用收件服务」，以后可离线重启。这种安装方式只需要 Orca 和 macOS。
+
+如需离线安装，或已装的版本只提供源码编译，可下载 `Pigeon-macOS-arm64.zip`，解压后运行 `orca plugin install /解压路径/Pigeon` 安装内置收件服务的插件。Intel Mac 目前走「准备收件服务」，首次编译需要 Rust、Cargo 和 Apple 命令行开发工具。只通过 HTTP 投递的同事用普通 HTTP 客户端即可。[Apple 芯片安装包](https://github.com/Zeiion/orca-pigeon/releases/latest/download/Pigeon-macOS-arm64.zip)
 
 界面默认英文，点右上角设置图标，在「Language」中选择「简体中文」。数据库和证书在 `~/.pigeon`。
 
@@ -77,7 +79,7 @@ Pigeon 在 SQLite 事务中记录来件、扣减额度并保存接收时的处�
 
 ## 验证
 
-开发时运行 `orca plugin dev load . --json`，打开 Pigeon 并点「准备收件服务」。Pigeon 会用当前源码编译收件服务，缓存在 `~/.pigeon/receivers/` 下。可用下列命令验证。
+开发时运行 `orca plugin dev load . --json` 并打开 Pigeon。修改收件服务源码后会使用 Cargo 本地编译，每份构建缓存在 `~/.pigeon/receivers/`。发布新的收件程序后，在 `src/receiver.mjs` 登记平台、源码摘要和已发布 ZIP 的 SHA-256，即可向匹配的用户提供下载。
 
 ```sh
 make test
