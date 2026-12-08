@@ -287,11 +287,11 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 .get("guestQuota")
                 .map(|q| {
                     q.as_i64()
-                        .filter(|n| *n > 0)
-                        .context("每个 IP 的额度须为正整数")
+                        .filter(|n| *n >= -1)
+                        .context("额度须为非负整数，-1 表示不限")
                 })
                 .transpose()?;
-            tx.execute("INSERT INTO boxes(name,guests,target,guest_quota) VALUES(?1,?2,?3,coalesce(?4,2))
+            tx.execute("INSERT INTO boxes(name,guests,target,guest_quota) VALUES(?1,?2,?3,coalesce(?4,-1))
                 ON CONFLICT(name) DO UPDATE SET guests=excluded.guests,target=excluded.target,guest_quota=coalesce(?4,boxes.guest_quota)",params![name,v["guests"]==true,target(&v["target"])?,quota])?;
         }
         "read_invite" => {
@@ -330,14 +330,13 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             let quota = v
                 .get("quota")
                 .map(|q| q.as_i64().context("额度须为整数"))
-                .transpose()?
-                .unwrap_or(2);
+                .transpose()?;
             let expiry = v
                 .get("expires")
                 .map(|e| e.as_i64().context("有效期无效"))
                 .transpose()?
                 .unwrap_or(0);
-            ensure!(quota >= -1 && expiry >= 0, "额度或有效期无效");
+            ensure!(quota.unwrap_or(-1) >= -1 && expiry >= 0, "额度或有效期无效");
             let note = v["note"].as_str().unwrap_or("");
             let source_id = match op {
                 "invite" => secret(),
@@ -368,7 +367,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             if op == "invite" {
                 let code = secret();
                 let digest = hash(&code);
-                tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![source_id,name,note,digest,auto,quota,expiry])?;
+                tx.execute("INSERT INTO grants(id,box,note,invite,auto,quota,expires,trusted) VALUES(?,?,?,?,?,?,?,1)",params![source_id,name,note,digest,auto,quota.unwrap_or(-1),expiry])?;
                 out = save_invitation_link(
                     &tx,
                     name,
@@ -380,7 +379,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             } else {
                 let id = &source_id;
                 let quota = if id.starts_with("ip:") && v["inheritQuota"] == true {
-                    -2
+                    Some(-2)
                 } else {
                     quota
                 };
@@ -394,7 +393,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                                 id,
                                 note,
                                 auto,
-                                quota,
+                                quota.unwrap_or(-1),
                                 v["blocked"] == true,
                                 expiry,
                                 trusted
@@ -404,7 +403,7 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                     );
                     out = json!({"id":id});
                 } else {
-                    ensure!(tx.execute("UPDATE grants SET note=?,auto=?,quota=?,blocked=?,expires=?,trusted=? WHERE box=? AND id=?",params![note,auto,quota,v["blocked"]==true,expiry,trusted,name,id])?==1,"来源不存在");
+                    ensure!(tx.execute("UPDATE grants SET note=?,auto=?,quota=coalesce(?,quota),blocked=?,expires=?,trusted=? WHERE box=? AND id=?",params![note,auto,quota,v["blocked"]==true,expiry,trusted,name,id])?==1,"来源不存在");
                 }
             }
             if let Some(custom) = custom_target {

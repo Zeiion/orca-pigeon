@@ -17,7 +17,8 @@ ObjC.registerSubclass({
 
 function previewRow(texts) {
   const width = 308
-  let height = 5
+  const inset = 14
+  let height = 6
   const fields = []
   for (const { text, size, bold, muted, lines } of texts) {
     if (!text) continue
@@ -25,7 +26,7 @@ function previewRow(texts) {
     label.font = bold ? $.NSFont.boldSystemFontOfSize(size) : $.NSFont.systemFontOfSize(size)
     label.textColor = muted ? $.NSColor.secondaryLabelColor : $.NSColor.labelColor
     label.maximumNumberOfLines = lines
-    const inner = width - 22
+    const inner = width - 2 * inset
     label.preferredMaxLayoutWidth = inner
     const natural = label.cell.cellSizeForBounds($.NSMakeRect(0, 0, inner, 2000)).height
     const lineHeight = Math.ceil(label.font.ascender - label.font.descender + label.font.leading)
@@ -33,10 +34,10 @@ function previewRow(texts) {
     fields.push({ label, top: height, h })
     height += h + 2
   }
-  height += 3
+  height += 4
   const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height))
   for (const { label, top, h } of fields) {
-    label.frame = $.NSMakeRect(11, height - top - h, width - 22, h)
+    label.frame = $.NSMakeRect(inset, height - top - h, width - 2 * inset, h)
     view.addSubview(label)
   }
   const item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(texts[0].text, null, '')
@@ -54,8 +55,8 @@ function makeMenu(page, target) {
     menu.addItem(
       previewRow([
         { text: item.sender, size: 12, bold: true, lines: 1 },
-        { text: item.details, size: 11, muted: true, lines: 1 },
         { text: item.body, size: 12, lines: 2 },
+        { text: item.details, size: 11, muted: true, lines: 1 },
       ]),
     )
   }

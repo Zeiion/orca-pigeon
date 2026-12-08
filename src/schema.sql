@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS boxes (
     name TEXT PRIMARY KEY,
     guests INTEGER NOT NULL,
     target TEXT,
-    guest_quota INTEGER NOT NULL DEFAULT 2
+    guest_quota INTEGER NOT NULL DEFAULT -1
 );
 
 CREATE TABLE IF NOT EXISTS grants (
@@ -271,7 +271,7 @@ BEGIN
     DELETE FROM friends WHERE box = OLD.box AND id = OLD.id;
 END;
 
-INSERT INTO boxes (name, guests) VALUES ('inbox', 1) ON CONFLICT (name) DO NOTHING;
+INSERT INTO boxes (name, guests, guest_quota) VALUES ('inbox', 1, -1) ON CONFLICT (name) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS friend_topics (
     box TEXT NOT NULL,

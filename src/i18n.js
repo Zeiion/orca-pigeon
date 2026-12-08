@@ -10,7 +10,7 @@ export const languages = [
 const chinese = {
   'Data management': '数据管理',
   Notifications: '来信提醒',
-  'Show unread dot in status bar': '状态栏显示未读红点',
+  'Show unread dot in status bar': '状态栏显示未读圆点',
   'Show desktop notifications for new messages': '新消息弹出桌面通知',
   'Applies to all mailboxes on this device. Your system controls where banners appear.':
     '对本机所有信箱生效。通知显示的位置由系统决定。',
@@ -99,7 +99,6 @@ const chinese = {
   Replied: '已回复',
   Declined: '已婉拒',
   'Needs review': '待核对',
-  'Enter a positive whole number for the per-IP limit.': '每个 IP 的额度须为正整数',
   'Enter a whole number for the limit. Use -1 for unlimited.': '额度须为整数，-1 表示不限',
   'Enter a valid date in YYYY-MM-DD format.': '日期格式为 YYYY-MM-DD',
   Expanded: '已展开',
@@ -109,7 +108,7 @@ const chinese = {
   'Requests without a credential': '未持凭证的请求',
   'Allow up to the per-IP limit': '按 IP 限额收件',
   'Require a credential': '拒绝投递，仅接受凭证',
-  'Lifetime limit per IP': '每个 IP 的累计额度',
+  'Lifetime limit per IP (-1 for unlimited)': '每个 IP 的累计额度（-1 为不限）',
   'Each mailbox counts requests separately. You can claim requests from untrusted senders.':
     '按当前信箱累计。未信任的来信进入待认领。',
   'Default routing': '默认接待',

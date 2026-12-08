@@ -337,7 +337,9 @@ test('opening a visible conversation clears only its displayed unread messages',
   const view = await mount(panel, { host })
   try {
     await view.press({ text: 'Inbox' })
-    assert.equal(view.find({ type: 'Badge', text: '1 unread' }).props.tone, 'danger')
+    const unread = view.find({ type: 'Text', text: '1 unread' })
+    assert.equal(unread.props.size, 'xs')
+    assert.equal(unread.props.muted, true)
     assert.deepEqual(seen, [])
     await view.press({ label: 'Visitor' })
     assert.deepEqual(seen, ['first'])
@@ -425,6 +427,7 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
       pigeon({ op, data }) {
         if (op === 'invite') {
           assert.equal(data.note, '设计组')
+          assert.equal(data.quota, -1)
           assert.equal(data.auto, true)
           assert.equal(data.target, null)
           grants.push({ ...data, id: 'test-invite', used: 0, invite_tag: 'first' })
@@ -477,7 +480,7 @@ test('switch an HTTPS invitation to certificate-free HTTP over IPv6', async () =
     await view.press(accessHeader('已收起'))
     assert.equal(view.find(accessHeader('已展开')).props.icon, 'expand')
     await view.select({ label: '分享网口' }, v6)
-    await view.select({ label: '分享协议' }, 'http')
+    assert.equal(view.find({ label: '分享协议' }).props.value, 'http')
     await view.press({ text: '创建邀请' })
     const route = view.find({ label: '此来源的接待方式' })
     assert.equal(route.props.value, 'inherit')
@@ -947,7 +950,8 @@ test('save visitor limits and route to a model or Bot from the mailbox settings'
   const view = await mount(panel, { host })
   try {
     await view.press({ label: '信箱设置' })
-    await view.type({ label: '每个 IP 的累计额度' }, '7', { replace: true })
+    const limit = { label: '每个 IP 的累计额度（-1 为不限）' }
+    await view.type(limit, '7', { replace: true })
     await view.select({ label: '接待方式' }, 'new')
     await view.select({ label: 'Agent' }, 'codex')
     await view.select({ label: '工作目录' }, 'demo')
@@ -973,6 +977,9 @@ test('save visitor limits and route to a model or Bot from the mailbox settings'
     await view.select({ label: '接待方式' }, 'manual')
     await view.press({ text: '保存信箱设置' })
     assert.deepEqual(saved[2], { box: 'inbox', guests: true, guestQuota: 7, target: null })
+    await view.type(limit, '-1', { replace: true })
+    await view.press({ text: '保存信箱设置' })
+    assert.equal(saved[3].guestQuota, -1)
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     assert.deepEqual(view.refusals, [])

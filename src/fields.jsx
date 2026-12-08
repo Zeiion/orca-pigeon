@@ -1,9 +1,13 @@
-import { Badge, Input, Select, Stack, Text } from 'orca'
+import { Input, Select, Stack, Text } from 'orca'
 import { msg } from './i18n'
 
 export function UnreadBadge({ count }) {
   if (!count) return null
-  return <Badge tone="danger">{msg('{count} unread', { count })}</Badge>
+  return (
+    <Text size="xs" weight="semibold" muted>
+      {msg('{count} unread', { count })}
+    </Text>
+  )
 }
 
 export function SmallTitle({ children }) {

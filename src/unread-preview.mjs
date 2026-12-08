@@ -15,10 +15,10 @@ export function statusItem(state, language) {
   const action = zh ? '点击预览未读消息' : 'Click to preview unread messages'
   return {
     id: 'mail',
-    text: `Pigeon ${dot ? '●' : '·'} ${count}`,
+    text: state.unread ? `Pigeon ${dot ? '• ' : ''}${state.unread}` : 'Pigeon',
     icon: 'bell',
-    tone: dot ? 'danger' : 'neutral',
-    tooltip: `${action} · ${receiving}`,
+    tone: 'neutral',
+    tooltip: `${count} · ${receiving} · ${action}`,
   }
 }
 

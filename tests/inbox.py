@@ -26,7 +26,7 @@ def check_initial_schema(home):
         results = [pool.submit(snapshot) for _ in range(8)]
         for result in results:
             initial = result.result()
-            assert initial["boxes"] == [{"name": "inbox", "guests": 1, "target": None, "guest_quota": 2}]
+            assert initial["boxes"] == [{"name": "inbox", "guests": 1, "target": None, "guest_quota": -1}]
             assert initial["grants"] == [] and initial["messages"] == [] and initial["friends"] == []
     with sqlite3.connect(os.path.join(home, "inbox.sqlite3")) as database:
         assert database.execute("PRAGMA journal_mode").fetchone() == ("wal",)
@@ -372,9 +372,18 @@ def exercise(home):
         assert guest_send() == 202
         owner("access", box="quota", id=g["id"], inheritQuota=True)
         assert guest_send() == 429
+        owner("box", box="quota", guests=True, guestQuota=-1)
+        assert guest_send() == 202
+        assert "不限" in http("/i/quota?lang=zh")[1] and "unlimited" in http("/i/quota")[1]
+        key = str(uuid.uuid4())
+        status, msg = http(qpath, {"body": "Unlimited"}, **{"Idempotency-Key": key})
+        assert status == 202
+        auth = {"Authorization": "Receipt " + key, "Idempotency-Key": str(uuid.uuid4())}
+        assert http("/v1/requests/" + msg["id"] + "/messages", {"body": "Follow-up"}, **auth)[0] == 201
         owner("box", box="quota", guests=False)
         assert guest_send() == 403 and "仅限受邀" in http("/i/quota?lang=zh")[1]
         path = "/v1/inboxes/inbox/requests"
+        owner("box", box="inbox", guests=True, guestQuota=2)
         key = str(uuid.uuid4())
         headers = {"Idempotency-Key": key}
         body = {"body": "请认领这封信"}

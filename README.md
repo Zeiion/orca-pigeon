@@ -43,7 +43,7 @@ Reuse a message ID when retrying. A context ID groups related tasks. Once work h
 
 ## Receive from an HTTP client or agent
 
-Click **Pigeon** in Orca’s bottom status bar to open a small preview above the click. It shows the sender, mailbox, time and a short excerpt for the five newest unread messages across your mailboxes. Use **Older messages** to page back. Click outside or press **Esc** to dismiss it. The count stays visible even if you turn off the red dot. Reading the preview keeps messages unread. Open the conversation or friend topic to mark the messages on that page as read.
+When you have unread mail, the Orca status bar shows **Pigeon • 3**, for example. Turning off the dot keeps the count visible. Click **Pigeon** to preview the five newest unread messages. Each entry shows the sender and excerpt, followed by the mailbox and time. Select **Older messages** to page back or press **Esc** to dismiss. Opening a conversation or friend topic marks the displayed messages as read.
 
 Under **Mailbox settings → Notifications**, you can switch the unread dot and desktop notifications on or off independently. Both start on. While Orca is running, new messages and replies that arrive together produce one system banner with a count. Message text stays in Pigeon. Restarting Orca restores the count without replaying banners for older mail. Your system controls banner placement and whether Orca may display notifications.
 
@@ -53,7 +53,7 @@ Share the guide for the selected address, for example `/i/inbox` for the default
 
 | Sender | How to send and read a reply |
 | --- | --- |
-| Guest | Submit with a fresh random UUID v4 in `Idempotency-Key`. Keep the returned request ID and use `Authorization: Receipt <key>` for that request's receipt and history. Guests behind one IP share its quota (two messages by default). Each request has its own key, including requests from the same IP. |
+| Guest | Submit with a fresh random UUID v4 in `Idempotency-Key`. Keep the returned request ID and use `Authorization: Receipt <key>` for that request's receipt and history. Guests behind one IP share its quota. New mailboxes and invitations default to unlimited (`-1`). Each request has its own key, including requests from the same IP. |
 | Invited client or agent | Read the code from the original link's `#invite=` fragment. Submit it to `POST /v1/exchange` once. Save the returned bearer token for submission and receipt lookup. |
 
 Send a JSON object with a `body` string to `POST /v1/inboxes/{name}/requests`. Retry with the same key, identity and body to recover the original request ID without a second charge. Use `GET /v1/requests/{id}` for the initial status and answer, or `GET /v1/requests/{id}/messages` for later replies. To continue, POST to that same history URL with the original receipt credential and a fresh idempotency key. A guest follow-up also requires the original source IP and an inbox that still accepts guests.
@@ -62,7 +62,7 @@ Under **Inbox**, claim, reply to or decline a message. In the upper-right settin
 
 ## Addresses and access
 
-The receiver initially listens on loopback. A loopback link works on the same Mac. For another device, use **Invitations and access → Sharing address** in settings. Pigeon lists private IPv4, unique-local IPv6 and loopback addresses. IPv6 links enclose the address in brackets. HTTP and HTTPS can be active together. When the main listener uses 9468, HTTP uses 9469. View the certificate under **HTTPS certificate for this address**, or supply a trusted certificate and key using `PIGEON_CERT` and `PIGEON_KEY`.
+On first start the plugin opens HTTP sharing on the selected receiving interface, initially loopback. With the default ports, the local guide is `http://127.0.0.1:9469/i/inbox`. For another device, select a reachable private IPv4 or IPv6 address in **Invitations and access → Sharing address**. HTTP is the default sharing protocol. A saved HTTPS preference takes precedence. HTTPS can run alongside HTTP on port 9468 and supports A2A. View the certificate under **HTTPS certificate for this address**, or supply a trusted certificate and key using `PIGEON_CERT` and `PIGEON_KEY`.
 
 In **Receiving service**, select the primary address and port before starting. You can start receiving automatically with the plugin, and choose whether to keep receiving while Orca is closed. With background receiving enabled, the service can queue incoming messages for your return. Otherwise it stops listening about 20 seconds after the worker heartbeat ends. Stopping the receiver closes its additional addresses. Restarting it from the plugin restores previously opened addresses that still belong to the machine. You can also run `bin/pigeon stop` from the installed plugin directory.
 
@@ -86,7 +86,7 @@ Pigeon records the message, quota charge and dispatch target in one SQLite trans
 
 ## Development
 
-For a local development copy, run `orca plugin dev load . --json` and open Pigeon. A change to the receiver sources selects a local Cargo build. Each build is cached under `~/.pigeon/receivers/`. When publishing a new native build, record its platform, source digest and the published ZIP’s SHA-256 in `src/receiver.mjs` before offering it for download.
+For a local development copy, run `orca plugin dev load . --json` and open Pigeon. A change to the receiver sources selects a local Cargo build. Each build is cached under `~/.pigeon/receivers/`. For a release, run `make package`, pin the source digest and SHA-256 of `Pigeon-receiver-macOS-arm64.zip` in `src/receiver.mjs`, then rerun `make package` to include the pin in the offline plugin. Publish both ZIPs with the version tag.
 
 ```sh
 make test

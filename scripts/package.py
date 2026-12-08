@@ -91,8 +91,11 @@ def notices(stage, target):
     (stage / "THIRD-PARTY-NOTICES.txt").write_text("\n".join(index) + "\n")
 
 
-def archive(stage, path):
+def archive(stage, path, receiver_only=False):
     files = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
+    if receiver_only:
+        files = [name for name in files if name.startswith("licenses/") or name in
+                 ("bin/pigeon", "LICENSE", "THIRD-PARTY-NOTICES.txt")]
     with zipfile.ZipFile(path, "w") as bundle:
         for name in files:
             entry = zipfile.ZipInfo("Pigeon/" + name, date_time=(2000, 1, 1, 0, 0, 0))
@@ -146,6 +149,9 @@ def main():
         subprocess.run(["orca", "plugin", "validate", stage], check=True)
         path = stage.with_name(f"{stage.name}-macOS-{arch}.zip")
         archive(stage, path)
+        # Pin this independent archive in the downloader before building the offline plugin ZIP.
+        receiver_zip = stage.with_name(f"Pigeon-receiver-macOS-{arch}.zip")
+        archive(stage, receiver_zip, receiver_only=True)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         checksum = path.with_name(path.name + ".sha256")
         checksum.write_text(f"{digest}  {path.name}\n")
@@ -161,6 +167,7 @@ def main():
         published = destination.parent / path.name
         path.replace(published)
         checksum.replace(destination.parent / checksum.name)
+        receiver_zip.replace(destination.parent / receiver_zip.name)
         print(f"Created {published}\nSHA-256 {digest}")
 
 

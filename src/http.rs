@@ -121,6 +121,10 @@ async fn guide(
         }
     }
     let guest_policy = match (chinese, guest) {
+        (true, true) if quota == -1 => "开放。每个 IP 的默认投递次数不限。".to_owned(),
+        (false, true) if quota == -1 => {
+            "Open. Each IP has unlimited submissions by default.".to_owned()
+        }
         (true, true) => {
             format!("开放。每个 IP 默认累计可投递 {quota} 条，主人可单独调整某个来源的权限和额度。")
         }
@@ -308,6 +312,18 @@ async fn submit(
     Ok((code, submission(&origin, &id, &status)))
 }
 
+fn charge_quota(tx: &rusqlite::Transaction<'_>, name: &str, sender: &str) -> Api<()> {
+    let changed = tx.execute(
+        "UPDATE grants SET used=used+1 FROM boxes b WHERE grants.box=b.name AND b.name=? AND grants.id=?
+         AND CASE grants.quota WHEN -2 THEN b.guest_quota ELSE grants.quota END NOT BETWEEN 0 AND used",
+        params![name, sender],
+    )?;
+    if changed == 0 {
+        return Err(Error(429, "quota_exhausted"));
+    }
+    Ok(())
+}
+
 /// Charge and deliver within the caller's transaction, together with its protocol metadata.
 pub(crate) fn deliver(
     tx: &rusqlite::Transaction<'_>,
@@ -318,13 +334,10 @@ pub(crate) fn deliver(
     topic: Option<(&str, &str)>,
     a2a: Option<(&str, &str)>,
 ) -> Api<(StatusCode, String, String)> {
-    let (allowed, remaining): (bool, bool) = tx.query_row(
-        "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()),
-         quota=-1 OR used < CASE WHEN quota=-2 THEN b.guest_quota ELSE quota END
-         FROM grants g JOIN boxes b ON b.name=g.box
-         WHERE g.id=? AND g.box=?",
+    let allowed: bool = tx.query_row(
+        "SELECT blocked=0 AND (expires=0 OR expires>unixepoch()) FROM grants WHERE id=? AND box=?",
         params![sender, name],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
     if !allowed {
         return Err(Error(403, "access_revoked"));
@@ -365,9 +378,7 @@ pub(crate) fn deliver(
         }
         return Ok((StatusCode::OK, id, status));
     }
-    if !remaining {
-        return Err(Error(429, "quota_exhausted"));
-    }
+    charge_quota(tx, name, sender)?;
     let full: bool = tx.query_row(
         "SELECT count(*)>=256 FROM messages WHERE box=? AND status NOT IN ('done','declined')",
         [&name],
@@ -398,10 +409,6 @@ pub(crate) fn deliver(
         settings.queue(tx, &id, &destination)?;
         state = "queued";
     }
-    tx.execute(
-        "UPDATE grants SET used=used+1 WHERE id=? AND box=?",
-        params![sender, name],
-    )?;
     Ok((StatusCode::ACCEPTED, id, state.to_owned()))
 }
 
@@ -535,11 +542,7 @@ pub(crate) fn append_turn(
     if !open {
         return Err(Error(409, "conversation_closed"));
     }
-    let used=tx.execute("UPDATE grants SET used=used+1 WHERE box=? AND id=? AND
-        (quota=-1 OR used < CASE WHEN quota=-2 THEN (SELECT guest_quota FROM boxes WHERE name=grants.box) ELSE quota END)",params![name,sender])?;
-    if used == 0 {
-        return Err(Error(429, "quota_exhausted"));
-    }
+    charge_quota(tx, name, sender)?;
     tx.execute(
         "INSERT INTO request_turns(request_id,author,body,idem) VALUES(?,'sender',?,?)",
         params![id, body, key],

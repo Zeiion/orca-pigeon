@@ -4,13 +4,16 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { statusItem, unreadPreview } from '../src/unread-preview.mjs'
 
-test('turning off the red dot leaves the count visible', () => {
+test('the neutral unread indicator retains its count when the dot is disabled', () => {
   for (const online of [true, false]) {
     const item = statusItem({ unread: 2, unreadDot: false, online }, 'zh-CN')
-    assert.equal(item.text, 'Pigeon · 2 条未读')
+    assert.equal(item.text, 'Pigeon 2')
     assert.equal(item.tone, 'neutral')
-    assert.match(item.tooltip, /点击预览/)
-    assert.equal(statusItem({ unread: 0, unreadDot: true, online }, 'en').text, 'Pigeon · 0 unread')
+    assert.match(item.tooltip, /2 条未读.*点击预览/)
+    const dot = statusItem({ unread: 2, unreadDot: true, online }, 'en')
+    assert.equal(dot.text, 'Pigeon • 2')
+    assert.equal(dot.tone, 'neutral')
+    assert.equal(statusItem({ unread: 0, unreadDot: true, online }, 'en').text, 'Pigeon')
   }
 })
 

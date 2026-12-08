@@ -88,7 +88,7 @@ const patch = (a, fields) => update(a, (current) => ({ ...current, ...fields }))
 function boxDraft(row) {
   return {
     guests: !!row.guests,
-    guestQuota: String(row.guest_quota ?? 2),
+    guestQuota: String(row.guest_quota ?? -1),
     target: row.target ? JSON.parse(row.target) : null,
   }
 }
@@ -211,17 +211,13 @@ function changeTab(value) {
   set(error, '')
 }
 
-function integer(value, min) {
+function quotaValue(value) {
   if (
     !/^-?\d+$/.test(String(value).trim()) ||
     !Number.isSafeInteger(Number(value)) ||
-    Number(value) < min
+    Number(value) < -1
   )
-    throw Error(
-      min === 1
-        ? 'Enter a positive whole number for the per-IP limit.'
-        : 'Enter a whole number for the limit. Use -1 for unlimited.',
-    )
+    throw Error('Enter a whole number for the limit. Use -1 for unlimited.')
   return Number(value)
 }
 function expiry(s) {
@@ -399,7 +395,7 @@ function Settings({ s }) {
       {c.guests && (
         <Stack gap="xs">
           <Input
-            label={msg('Lifetime limit per IP')}
+            label={msg('Lifetime limit per IP (-1 for unlimited)')}
             value={c.guestQuota}
             onChange={(guestQuota) => patch(config, { guestQuota })}
           />
@@ -420,7 +416,7 @@ function Settings({ s }) {
             await request('box', {
               box,
               guests: c.guests,
-              ...(c.guests && { guestQuota: integer(c.guestQuota, 1) }),
+              ...(c.guests && { guestQuota: quotaValue(c.guestQuota) }),
               target: checkedTarget(c.target),
             })
             set(config, null)
@@ -505,7 +501,7 @@ function Settings({ s }) {
                 const name = read(newName).trim()
                 if (s.boxes.some((b) => b.name === name))
                   throw Error('A mailbox with this name already exists.')
-                await request('box', { box: name, guests: true, guestQuota: 2, target: null })
+                await request('box', { box: name, guests: true, target: null })
                 chooseBox(name)
                 set(newName, '')
               })
@@ -831,11 +827,14 @@ function interfaceLabels(options) {
 }
 
 function selectedEndpoint(service) {
+  const protocol = selectedProtocol(service)
   return service.endpoints?.find(
-    (e) =>
-      e.ip === selectedIp(service) &&
-      (e.protocol || 'https') === (read(shareProtocol) || service.preferredProtocol || 'https'),
+    (e) => e.ip === selectedIp(service) && (e.protocol || 'https') === protocol,
   )
+}
+
+function selectedProtocol(service) {
+  return read(shareProtocol) || service.preferredProtocol || 'http'
 }
 
 function ShareNetwork({ s, showLinks = true }) {
@@ -847,7 +846,7 @@ function ShareNetwork({ s, showLinks = true }) {
       </Text>
     )
   const ip = selectedIp(service),
-    protocol = read(shareProtocol) || service.preferredProtocol || 'https',
+    protocol = selectedProtocol(service),
     active = selectedEndpoint(service),
     secure = service.endpoints?.find((e) => e.ip === ip && e.origin.startsWith('https://'))
   const choose = (ip, protocol) => {
@@ -935,8 +934,8 @@ function ShareNetwork({ s, showLinks = true }) {
               onPress={() =>
                 act(async () => {
                   await request('unshareAddress', { ip, protocol })
-                  set(shareIp, service.primary)
-                  set(shareProtocol, 'https')
+                  set(shareIp, '')
+                  set(shareProtocol, '')
                 })
               }
             >
@@ -961,7 +960,7 @@ function newSource(kind) {
     kind,
     ip: '',
     note: '',
-    quota: '2',
+    quota: '-1',
     expires: '',
     trusted: kind === 'invite',
     route: kind === 'invite' ? { kind: 'inherit' } : null,
@@ -1033,7 +1032,7 @@ function Sources({ s, endpoint, invitationsOnly = false }) {
         const data = {
           box,
           note: form.note.trim(),
-          ...(form.inheritQuota ? {} : { quota: integer(form.quota, -1) }),
+          ...(form.inheritQuota ? {} : { quota: quotaValue(form.quota) }),
           expires: expiry(form.expires),
           trusted: form.trusted,
           auto: !!form.route,

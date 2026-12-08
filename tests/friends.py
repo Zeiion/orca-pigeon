@@ -25,7 +25,7 @@ let handle, statusBar, launch
 const notices = []
 const commands = new Map()
 await activate({
-  storage: { get: async () => undefined },
+  storage: new Map(),
   commands: { register: (id, command) => commands.set(id, command) },
   panels: { handle: (_, fn) => { handle = fn }, post: async () => {} },
   host: { call: async (op, data) => {
@@ -129,6 +129,27 @@ def check_contact(peer, friend):
     assert "error" in peer.request("delete_invitation", id=friend, invite_tag=None)
 
 
+def check_default_sharing(root):
+    with ExitStack() as stack:
+        peer = Peer(stack, root, "sharing", "127.0.0.1:0")
+        peer.start_worker(stack, peer)
+        peer.call("stop")
+        stack.callback(peer.call, "stop")
+        peer.call("start", address="127.0.0.1:0")
+        service = peer.call("snapshot")["service"]
+        assert service["preferredProtocol"] == "http"
+        [plain] = [e for e in service["endpoints"] if e["protocol"] == "http"]
+        with build_opener(ProxyHandler({})).open(plain["origin"] + "/i/inbox", timeout=5) as response:
+            assert plain["origin"] in response.read().decode()
+        peer.call("shareAddress", ip="127.0.0.1", protocol="https")
+        peer.call("unshareAddress", ip="127.0.0.1", protocol="http")
+        peer.call("stop")
+        peer.call("start", address="127.0.0.1:0")
+        service = peer.call("snapshot")["service"]
+        assert service["preferredProtocol"] == "https"
+        assert [e["protocol"] for e in service["endpoints"]] == ["https"]
+
+
 def exercise(root):
     with running_pair(root) as (alice, bob):
         addresses = [urlsplit(peer.origin).netloc for peer in (alice, bob)]
@@ -168,7 +189,7 @@ def exercise(root):
             assert sum(int(n["body"].split()[0]) for n in notices) == 2
             assert all(n["title"] == "Pigeon" and n["body"] in ("1 new message", "2 new messages") for n in notices)
         assert bob.call("test_status")["tone"] == "neutral"
-        assert bob.call("test_status")["text"] == "Pigeon · 2 unread"
+        assert bob.call("test_status")["text"] == "Pigeon 2"
         for peer, expected in ((alice, {"Hello Alice", "Received by Bob"}), (bob, {"Hello Bob", "Received by Alice"})):
             assert "previewUnread" in peer.call("test_commands")
             preview = json.loads(subprocess.check_output([peer.env["PIGEON_BIN"], "unread_preview"], input="{}", text=True, env=peer.env))
@@ -188,13 +209,13 @@ def exercise(root):
             tickets = [r["unread_ticket"] for r in grouped["chat"]]
             assert len(set(tickets)) == 2 and all(tickets)
             deadline = time.monotonic() + 10
-            while not (status := peer.call("test_status")) or status["tone"] != "danger":
+            while not (status := peer.call("test_status")) or status["text"] != "Pigeon • 2":
                 assert time.monotonic() < deadline
                 time.sleep(.1)
-            assert status["icon"] == "bell" and status["text"] == "Pigeon ● 2 unread"
+            assert status["icon"] == "bell" and status["tone"] == "neutral"
             assert peer.call("test_notices") == []
             peer.call("mark_read", tickets=tickets)
-            assert peer.call("test_status")["text"] == "Pigeon · 0 unread"
+            assert peer.call("test_status")["text"] == "Pigeon"
             assert peer.call("snapshot")["unread"] == peer.call("snapshot")["messages"][0]["unread"] == 0
             assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]
         bob.call("friend_send", id=alice_id, body="Over quota")
@@ -353,6 +374,8 @@ def check_topics(root):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="pigeon-sharing-") as root:
+        check_default_sharing(Path(root))
     with tempfile.TemporaryDirectory(prefix="pigeon-friends-") as root:
         exercise(Path(root))
     with tempfile.TemporaryDirectory(prefix="pigeon-topics-") as root:

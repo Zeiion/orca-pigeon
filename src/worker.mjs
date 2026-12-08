@@ -96,7 +96,7 @@ function service(snapshot, interfaces = interfaceOptions(networkInterfaces())) {
     primary,
     endpoints: endpoints.filter((e) => interfaces.some((o) => o.value === e.ip)),
     preferred: shareAddress(s.shareDefault).ip,
-    preferredProtocol: shareAddress(s.shareDefault).protocol,
+    preferredProtocol: s.shareDefault ? shareAddress(s.shareDefault).protocol : 'http',
     wanted: snapshot.service.filter((r) => r.key.startsWith('want:')).map((r) => shareAddress(r.value)),
   }
 }
@@ -126,7 +126,7 @@ async function launchReceiver(args) {
   })
 }
 
-async function bindShare(ip, s, protocol = 'https') {
+async function bindShare(ip, s, protocol) {
   if (!s.online) throw Error('请先启用收件服务')
   if (!interfaceOptions(networkInterfaces()).some((o) => o.value === ip))
     throw Error('该内网地址已不在本机网口上')
@@ -143,10 +143,13 @@ async function bindShare(ip, s, protocol = 'https') {
   ])
 }
 
-async function start({ address, keep }, log) {
+async function start({ address, keep }, log, firstStart = false) {
   await launchReceiver(['serve', address, ...(keep ? ['--keep'] : [])])
   const current = service(await admin('snapshot'))
-  for (const { ip, protocol } of current.wanted) {
+  const wanted = firstStart && !current.preferred && !current.wanted.length
+    ? [{ ip: current.primary, protocol: 'http' }]
+    : current.wanted
+  for (const { ip, protocol } of wanted) {
     try {
       await bindShare(ip, current, protocol)
     } catch (e) {
@@ -411,7 +414,7 @@ export default async function activate(api) {
     }
     if (op === 'start') {
       return changeNetwork(async () => {
-        const result = await start(data, (e) => api.log(e))
+        const result = await start(data, (e) => api.log(e), !listener)
         listener = { address: data.address, keep: !!data.keep, autoStart: !!data.autoStart }
         await api.storage.set('listener', listener)
         return result
@@ -420,14 +423,15 @@ export default async function activate(api) {
     if (op === 'shareAddress' || op === 'unshareAddress') {
       return changeNetwork(async () => {
         const current = service(await admin('snapshot'))
+        const protocol = data.protocol ?? current.preferredProtocol
         if (op === 'shareAddress') {
-          const result = await bindShare(data.ip, current, data.protocol)
-          await admin('prefer_share', { ip: data.ip, protocol: data.protocol })
+          const result = await bindShare(data.ip, current, protocol)
+          await admin('prefer_share', { ip: data.ip, protocol })
           return result
         }
-        if (data.ip === current.primary && data.protocol !== 'http')
+        if (data.ip === current.primary && protocol !== 'http')
           throw Error('主监听地址可通过停止收件服务关闭')
-        await admin('unshare', { ip: data.ip, protocol: data.protocol })
+        await admin('unshare', { ip: data.ip, protocol })
         await delay(1100)
         return {}
       })
