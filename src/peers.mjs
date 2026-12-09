@@ -75,6 +75,8 @@ export async function acceptFriend(admin, service, box, link) {
   const code = new URLSearchParams(url.hash.slice(1)).get('invite')
   if (!path || !idPattern.test(code || '') || (url.search && !/^\?lang=(en|zh|zh-CN)$/.test(url.search)))
     throw Error('请粘贴含一次性邀请码的完整链接')
+  if (!service.online)
+    throw Error('To accept, click Start receiving on this device. The inviter also needs to keep their receiver running.')
   if (service.endpoints.some((e) => e.origin === url.origin)) throw Error('这是自己的邀请链接')
   const usable = service.endpoints.filter(
     (e) => isIP(e.ip) === family && loopback(e.ip) === loopback(ip),
@@ -83,11 +85,24 @@ export async function acceptFriend(admin, service, box, link) {
     usable.find((e) => e.ip === service.preferred && e.protocol === service.preferredProtocol) ||
     usable.find((e) => e.protocol === 'http') ||
     usable[0]
-  if (!local) throw Error('请先启用收件服务，并开放对方能访问的同类网口（IPv4 或 IPv6）')
+  if (!local)
+    throw Error('Your receiver is running. Open a sharing address on this device that the inviter can reach using the same IP version as the invitation (IPv4 or IPv6).')
   const peerBox = path[1]
   const base = '/v1/inboxes/' + peerBox + '/friends/'
   const options = { localAddress: local.ip }
-  const resolved = await remote(url.origin, base + 'resolve', { ...options, body: { code } })
+  async function contactInviter(action, body) {
+    try {
+      return await remote(url.origin, base + action, { ...options, body })
+    } catch (error) {
+      if (
+        ['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'].includes(error.code) ||
+        error.message === '连接对方超时'
+      )
+        throw Error('Could not reach the inviter. Ask them to check that their receiver is running and that the address in the link is reachable from your device.')
+      throw error
+    }
+  }
+  const resolved = await contactInviter('resolve', { code })
   if (!idPattern.test(resolved.id) || typeof resolved.name !== 'string')
     throw Error('对方返回了无效的好友信息')
   const pending = await admin('friend_prepare', {
@@ -99,17 +114,14 @@ export async function acceptFriend(admin, service, box, link) {
     code,
   })
   if (!pending.ready) {
-    const response = await remote(url.origin, base + 'accept', {
-      ...options,
-      body: {
-        code,
-        origin: local.origin,
-        peer_box: box,
-        peer_id: pending.id,
-        name: deviceName,
-        token: pending.token,
-        back_token: pending.back_token,
-      },
+    const response = await contactInviter('accept', {
+      code,
+      origin: local.origin,
+      peer_box: box,
+      peer_id: pending.id,
+      name: deviceName,
+      token: pending.token,
+      back_token: pending.back_token,
     })
     if (response.id !== resolved.id) throw Error('对方确认的邀请与链接不符')
     await admin('friend_finish', { box, id: pending.id, code })

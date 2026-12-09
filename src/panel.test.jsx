@@ -362,6 +362,7 @@ test('opening a visible conversation clears only its displayed unread messages',
 
 test('accept a friend invitation and show remote diagnostics in English', async () => {
   const link = 'http://10.0.0.3/i/inbox#invite=' + 'a'.repeat(32)
+  let online = false
   let peer
   let attempts = 0
   const host = mockHost({
@@ -380,7 +381,7 @@ test('accept a friend invitation and show remote diagnostics in English', async 
           messages: [],
           friends: peer ? [peer] : [],
           chat: [],
-          service: { online: true, primary: '10.0.0.4', endpoints: [] },
+          service: { online, primary: '10.0.0.4', endpoints: [] },
           interfaces: [],
         }
       },
@@ -390,6 +391,11 @@ test('accept a friend invitation and show remote diagnostics in English', async 
   try {
     await view.press({ text: 'Add friend' })
     await view.type({ label: 'Colleague’s invitation link' }, link)
+    assert.ok(view.find({ text: /To accept, click Start receiving on this device/ }))
+    assert.ok(view.find({ text: 'Accept and start chat' }).disabled)
+    online = true
+    await view.post('pigeon.refresh', {})
+    assert.ok(view.find({ text: /Your receiver is running/ }))
     await view.press({ text: 'Accept and start chat' })
     assert.ok(view.find({ text: 'The invitation is invalid or has already been used.' }))
     await view.press({ text: 'Accept and start chat' })

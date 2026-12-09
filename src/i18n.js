@@ -195,7 +195,8 @@ const chinese = {
   'IP address': 'IP 地址',
   'Regenerate invitation link': '重新生成邀请链接',
   'Enable this source and save a valid expiration date.': '请先启用该来源，并保存有效的到期日期。',
-  'Start receiving and enable the sharing interface.': '请先启用收件服务，并在分享网口开放收件。',
+  'Click Start receiving on this device so your colleague can open the invitation.':
+    '请在你这台电脑上点「启用收件服务」，同事才能打开你发出的邀请。',
   'The old link expires immediately. Existing credentials work until your colleague redeems the new link.':
     '旧邀请链接会立即失效。已有凭证可用到同事兑换新链接时。',
   'IPv4 or IPv6': 'IPv4 或 IPv6',
@@ -212,7 +213,8 @@ const chinese = {
   'Add IP source': '添加 IP 来源',
   'Generate invitation link': '生成邀请链接',
   'Delete source': '删除来源',
-  'Enable receiving on the sharing interface first.': '请先在分享网口开放收件。',
+  'Choose a LAN address your colleague can reach, then click Receive at this address.':
+    '请选择同事能访问的内网地址，再点「在此地址开放收件」。',
   'Delete this source?': '删除这个来源？',
   'This removes the permissions for this IP. Future requests follow the guest policy and count toward the existing limit.':
     '此 IP 的专属权限会移除。再次投递时适用信箱的访客策略，已用额度继续累计。',
@@ -239,11 +241,14 @@ const chinese = {
   'Add friend': '添加好友',
   'Back to friends': '返回好友',
   'Colleague’s invitation link': '同事的邀请链接',
+  'Keep this address open while your colleague opens the link or accepts the invitation.':
+    '同事打开链接或接受邀请时，请在你这台电脑上保持此地址开放收件。',
   'Paste the full URL, including #invite=': '粘贴带 #invite= 的完整地址',
   'Accepting adds you both as friends. Messages from this friend use this mailbox’s default per-IP limit and wait for you to claim them.':
     '接受后双方会自动互加好友。对方发来的消息沿用本信箱的 IP 默认额度，先由你认领。',
   'Accept and start chat': '接受邀请并开始对话',
-  'Start receiving first.': '请先启用收件服务。',
+  'To accept, click Start receiving on this device. The inviter also needs to keep their receiver running.':
+    '要接受邀请，请在你这台电脑上点「启用收件服务」。邀请方也需要保持收件开启。',
   'Older messages': '更早的消息',
   'Latest messages': '最新消息',
   Me: '我',
@@ -302,8 +307,8 @@ const chinese = {
   Session: '会话',
   Terminal: '终端',
   'Requests sent: {count}': '已投递 {count} 条',
-  'Both devices need a sharing address the other can reach, using the same IP version (IPv4 or IPv6).':
-    '双方均须开放对方可访问的 IPv4 或 IPv6 地址，并使用相同的 IP 协议族。',
+  'Your receiver is running. Share a LAN address the inviter can reach and ask them to keep their receiver running while you accept.':
+    '你的收件服务已开启。请选择邀请方能访问的内网地址，并请对方在你接受邀请时保持收件开启。',
   'The other device returned an invalid invitation source.': '对方返回了无效的邀请来源',
   'The local mailbox does not exist.': '本地信箱不存在',
   'This friend is disabled or expired.': '好友已禁用或过期',
@@ -357,8 +362,10 @@ const chinese = {
   'The connection to the other device timed out.': '连接对方超时',
   'Paste the full link, including its one-time invitation code.': '请粘贴含一次性邀请码的完整链接',
   'This invitation belongs to you.': '这是自己的邀请链接',
-  'Start receiving and share an address the other device can reach over the same IP version (IPv4 or IPv6).':
-    '请先启用收件服务，并开放对方能访问的同类网口（IPv4 或 IPv6）',
+  'Your receiver is running. Open a sharing address on this device that the inviter can reach using the same IP version as the invitation (IPv4 or IPv6).':
+    '你的收件服务已开启。请在本机开放邀请方能访问的分享地址，和邀请链接同用 IPv4 或同用 IPv6。',
+  'Could not reach the inviter. Ask them to check that their receiver is running and that the address in the link is reachable from your device.':
+    '连接不到邀请方。请对方确认收件服务已开启，并确认链接中的地址能从你这台电脑访问。',
   'The other device returned invalid friend details.': '对方返回了无效的好友信息',
   'The confirmed invitation does not match the link.': '对方确认的邀请与链接不符',
   'The other device returned an invalid message receipt.': '对方返回了无效的消息回执',

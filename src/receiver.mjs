@@ -13,9 +13,9 @@ const storage = resolve(process.env.PIGEON_HOME || join(os.homedir(), '.pigeon')
 const run = promisify(execFile)
 const releases = {
   'darwin-arm64': {
-    sourceDigest: '5c50d9a388417c00367fb7ebbf927c2ecc0b6f65bca8c0bda36ed580c27ec959',
-    url: 'https://github.com/Zeiion/orca-pigeon/releases/download/v0.1.3/Pigeon-receiver-macOS-arm64.zip',
-    sha256: '18b053d71c38eacd32959bb7dddae1dde0a97d43f5f9bfcd3555daac905b51d4',
+    sourceDigest: 'e178ffecf1e2caf1b3cbe03143bd96cfec656c25833945e4d3e3ef802fc0efa8',
+    url: 'https://github.com/Zeiion/orca-pigeon/releases/download/v0.1.4/Pigeon-receiver-macOS-arm64.zip',
+    sha256: 'd122ca1b0feb1d468e4d45d5383d4535e78e76fb4e19d7bfe9a6732b6a812972',
   },
 }
 

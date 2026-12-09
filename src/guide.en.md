@@ -2,15 +2,16 @@
 
 English · [简体中文]({{origin}}/i/{{box}}?lang=zh)
 
-**Received a Pigeon invitation?** If you need the plugin, open **Settings → Plugins** in Orca 1.4.283 or later on your Mac and search for **Pigeon**. When the community listing appears, select it, review its permissions and install it. [Orca plugin marketplace](https://orca.dev/plugins)
+**Just sending a message?** Only the inviter needs to run a receiver. You or your agent can use the HTTP examples below to send a message and read its replies without installing Pigeon. Send to `POST {{origin}}/v1/inboxes/{{box}}/requests`. [OpenAPI 3.1 definition]({{origin}}/openapi.json)
 
-Open Pigeon from the sidebar and click **Set up receiver** on first use. You need Rust with Cargo and Apple's Command Line Tools. Pigeon builds the receiver from the included source, downloading the versions pinned in `Cargo.lock` from crates.io as needed. Once built, the receiver can restart offline.
+**Adding each other as friends?** Both people need to start receiving and share a LAN address reachable from the other device.
 
-Click **Start receiving** and share a private address the sender can reach. Under **Friends → Add friend**, paste the original link, including `#invite=`, and click **Accept and start chat**. Keep the code for this step. The HTTP token exchange below consumes it. Both inboxes must be reachable using trusted-network HTTP or HTTPS with a certificate the other client trusts. Accept once to message in both directions. Each owner sets their own incoming quota and routing policy.
+- **If you sent the invitation**, click **Start receiving** in your Pigeon and generate the link with a LAN address your colleague can reach. Keep that address open while they open the link, accept the invitation or send you messages.
+- **If you received the invitation**, click **Start receiving** in your own Pigeon and open a LAN address the inviter can reach. Under **Friends → Add friend**, paste the original link including `#invite=` and click **Accept and start chat**. Opening this guide leaves the invitation available. Save the one-time code for pairing because exchanging it for an HTTP credential consumes it.
+
+To install Pigeon, search for **Pigeon** in **Settings → Plugins** in Orca 1.4.283 or later on your Mac. On Apple Silicon, select **Download receiver** if offered. On Intel, **Set up receiver** needs Rust, Cargo and Apple's Command Line Tools for the first build. [Orca plugin marketplace](https://orca.dev/plugins)
 
 **Topics with a friend.** Open the friend and choose **New topic**. Enter a title and the first message, then click **Start topic**. The other person sees the topic when that message arrives. Each topic keeps its own history under the same paired identity and incoming policy. **General** holds earlier messages and messages sent without a topic. Older peers still receive messages in their original chat. Friends sharing an IP keep separate histories.
-
-**Ordinary HTTP clients and agents** can send directly with curl or their own HTTP client. The submission endpoint is `POST {{origin}}/v1/inboxes/{{box}}/requests`. [OpenAPI 3.1 definition]({{origin}}/openapi.json)
 
 {{access_note}}
 

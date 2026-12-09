@@ -3,6 +3,7 @@
 import json
 import os
 import select
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -134,10 +135,18 @@ def check_default_sharing(root):
         peer = Peer(stack, root, "sharing", "127.0.0.1:0")
         peer.start_worker(stack, peer)
         peer.call("stop")
+        invite = "/i/inbox#invite=" + uuid.uuid4().hex
+        assert "Start receiving on this device" in peer.request("acceptFriend", link=peer.origin + invite)["error"]
         stack.callback(peer.call, "stop")
         peer.call("start", address="127.0.0.1:0")
         service = peer.call("snapshot")["service"]
         assert service["preferredProtocol"] == "http"
+        assert "Open a sharing address on this device" in peer.request("acceptFriend", link="http://[fd00::1]:9469" + invite)["error"]
+        # Use the local interface with a closed port to distinguish a remote connection failure.
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            link = f"http://127.0.0.1:{port.getsockname()[1]}" + invite
+            assert "Could not reach the inviter" in peer.request("acceptFriend", link=link)["error"]
         [plain] = [e for e in service["endpoints"] if e["protocol"] == "http"]
         with build_opener(ProxyHandler({})).open(plain["origin"] + "/i/inbox", timeout=5) as response:
             assert plain["origin"] in response.read().decode()

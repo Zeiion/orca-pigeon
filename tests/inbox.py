@@ -102,11 +102,13 @@ def check_protocol(opener, origin, box):
         assert res.headers.get_content_type() == "text/markdown"
         assert res.headers["Content-Language"] == "en"
         guide = res.read().decode()
+        assert "Only the inviter needs to run a receiver" in guide and "Both people need to start receiving" in guide
         assert "orca.dev/plugins" in guide and "?lang=zh" in guide
         assert "/downloads/" not in guide and "github.com" not in guide.lower()
     with opener.open(f"{origin}/i/{box}?lang=zh", timeout=3) as res:
         assert res.headers["Content-Language"] == "zh-CN"
         localized = res.read().decode()
+        assert "只需邀请方启用收件" in localized and "双方都要启用收件" in localized
         assert "orca.dev/plugins" in localized and "Pigeon" in localized
         assert "/downloads/" not in localized and "github.com" not in localized.lower()
     paths = {

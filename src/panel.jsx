@@ -1010,11 +1010,16 @@ function InviteLink({ s, endpoint, sourceId }) {
     if (!canIssueInvite(row) || !row.invite_tag || row.invite_tag !== shown.invite_tag) return null
   }
   return (
-    <CodeView
-      label={msg('One-time invitation link')}
-      code={origin + '/i/' + shown.box + (shown.query || '') + '#invite=' + shown.code}
-      wrap
-    />
+    <Stack gap="xs">
+      <CodeView
+        label={msg('One-time invitation link')}
+        code={origin + '/i/' + shown.box + (shown.query || '') + '#invite=' + shown.code}
+        wrap
+      />
+      <Text muted size="xs">
+        {msg('Keep this address open while your colleague opens the link or accepts the invitation.')}
+      </Text>
+    </Stack>
   )
 }
 
@@ -1024,6 +1029,9 @@ function Sources({ s, endpoint, invitationsOnly = false }) {
   const search = invitationsOnly ? findInvite : findSource
   const pageNumber = invitationsOnly ? invitePage : sourcePage
   if (form) {
+    const sharingHint = s.service.online
+      ? 'Choose a LAN address your colleague can reach, then click Receive at this address.'
+      : 'Click Start receiving on this device so your colleague can open the invitation.'
     const editing = !!form.id,
       isIp = form.kind === 'ip',
       current = editing && !isIp ? s.grants.find((r) => r.id === form.id) : null
@@ -1131,7 +1139,7 @@ function Sources({ s, endpoint, invitationsOnly = false }) {
               {!canIssueInvite(current)
                 ? msg('Enable this source and save a valid expiration date.')
                 : !endpoint
-                  ? msg('Start receiving and enable the sharing interface.')
+                  ? msg(sharingHint)
                   : msg(
                       'The old link expires immediately. Existing credentials work until your colleague redeems the new link.',
                     )}
@@ -1179,9 +1187,9 @@ function Sources({ s, endpoint, invitationsOnly = false }) {
             onChange={(blocked) => patch(source, { blocked })}
           />
         )}
-        {!editing && !isIp && endpoint && (
+        {!editing && !isIp && (
           <Text muted size="xs">
-            {msg('Invitation address') + ' · ' + endpoint.origin}
+            {endpoint ? msg('Invitation address') + ' · ' + endpoint.origin : msg(sharingHint)}
           </Text>
         )}
         <Row gap="md" align="center" wrap>
@@ -1205,11 +1213,6 @@ function Sources({ s, endpoint, invitationsOnly = false }) {
             </Button>
           )}
         </Row>
-        {!editing && !isIp && !endpoint && (
-          <Text muted size="xs">
-            {msg('Enable receiving on the sharing interface first.')}
-          </Text>
-        )}
         {editing && form.confirming && (
           <Callout
             tone="warning"
@@ -1455,7 +1458,9 @@ function Friends({ s }) {
         </Text>
         <Text muted size="xs">
           {msg(
-            'Both devices need a sharing address the other can reach, using the same IP version (IPv4 or IPv6).',
+            s.service.online
+              ? 'Your receiver is running. Share a LAN address the inviter can reach and ask them to keep their receiver running while you accept.'
+              : 'To accept, click Start receiving on this device. The inviter also needs to keep their receiver running.',
           )}
         </Text>
         <Button
@@ -1473,14 +1478,11 @@ function Friends({ s }) {
         >
           {msg('Accept and start chat')}
         </Button>
-        {!s.service.online && (
-          <Text muted size="xs">
-            {msg('Start receiving first.')}
-          </Text>
+        {s.service.online && (
+          <Section title="Sharing interface">
+            <ShareNetwork s={s} showLinks={false} />
+          </Section>
         )}
-        <Section title="Sharing interface">
-          <ShareNetwork s={s} showLinks={false} />
-        </Section>
       </Stack>
     )
   if (peer)
