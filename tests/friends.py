@@ -3,6 +3,7 @@
 import json
 import os
 import select
+import signal
 import socket
 import sqlite3
 import ssl
@@ -157,6 +158,75 @@ def check_default_sharing(root):
         service = peer.call("snapshot")["service"]
         assert service["preferredProtocol"] == "https"
         assert [e["protocol"] for e in service["endpoints"]] == ["https"]
+
+
+def check_receiver_recovery(root):
+    with ExitStack() as stack:
+        peer = Peer(stack, root, "recovery", "127.0.0.1:0")
+        peer.start_worker(stack, peer)
+        peer.call("stop")
+        peer.call("start", address="127.0.0.1:0")
+        stack.callback(peer.call, "stop")
+        binary = peer.env["PIGEON_BIN"]
+
+        def network():
+            data = subprocess.check_output([binary, "network"], env=peer.env, input=b"{}")
+            return {r["key"]: r["value"] for r in json.loads(data)["service"]}
+
+        def wait_for(check, timeout=25):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                state = network()
+                if check(state):
+                    return state
+                time.sleep(.25)
+            raise AssertionError("Receiver did not reach expected state")
+
+        state = network()
+        binding = "bind:http/127.0.0.1"
+        session = state["receiveSession"]
+        pid = int(state["receiverPid"])
+        share = json.loads(state[binding])
+        opener = build_opener(ProxyHandler({}))
+        assert state["keep"] == "false" and share["pid"] != pid
+        # Pause all participants longer than both old deadlines. Wake the listeners first.
+        pids = [peer.worker.pid, pid, share["pid"]]
+        try:
+            for child in pids:
+                os.kill(child, signal.SIGSTOP)
+            time.sleep(22)
+            os.kill(share["pid"], signal.SIGCONT)
+            time.sleep(1.4)
+            os.kill(pid, signal.SIGCONT)
+            time.sleep(1.4)
+        finally:
+            for child in pids:
+                try:
+                    os.kill(child, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+        with opener.open(share["origin"] + "/i/inbox", timeout=3) as response:
+            assert response.status == 200
+        assert network()["instance"] == state["instance"]
+
+        os.kill(share["pid"], signal.SIGKILL)
+
+        def new_share(s):
+            row = json.loads(s.get(binding, "{}"))
+            return bool(s.get("instance")) and row.get("instance") == s["instance"] and row["pid"] != share["pid"]
+        wait_for(new_share)
+        os.kill(pid, signal.SIGKILL)
+        restored = wait_for(lambda s: s.get("instance") != state["instance"] and new_share(s))
+        assert restored["receiveSession"] == session and restored["origin"] == state["origin"]
+        with opener.open(share["origin"] + "/i/inbox", timeout=3) as response:
+            assert response.status == 200
+
+        subprocess.run([binary, "stop"], env=peer.env, check=True, stdout=subprocess.DEVNULL)
+        time.sleep(9)
+        assert "instance" not in network() and "receiveSession" not in network()
+        stale = subprocess.run([binary, "serve", "127.0.0.1:0", "--resume", session],
+                               env=peer.env, capture_output=True, timeout=4)
+        assert stale.returncode != 0 and b"stopped or replaced" in stale.stderr
 
 
 def exercise(root):
@@ -383,6 +453,8 @@ def check_topics(root):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="pigeon-recovery-") as root:
+        check_receiver_recovery(Path(root))
     with tempfile.TemporaryDirectory(prefix="pigeon-sharing-") as root:
         check_default_sharing(Path(root))
     with tempfile.TemporaryDirectory(prefix="pigeon-friends-") as root:

@@ -9,7 +9,7 @@ import { receiverPath as pigeon, receiverSetup, startReceiverSetup } from './rec
 import { statusItem, unreadPreview } from './unread-preview.mjs'
 
 const orcaCli = process.env.ORCA_CLI_COMMAND || '/usr/local/bin/orca'
-let timer, tick, friendTick, stopped, sender, preview
+let timer, tick, friendTick, stopped, sender, preview, networkChange
 
 function command(exe, args, input, timeout = 30000) {
   return new Promise((resolve, reject) => {
@@ -94,6 +94,8 @@ function service(snapshot, interfaces = interfaceOptions(networkInterfaces())) {
     origin: s.origin ?? null,
     cert: s.cert ?? null,
     primary,
+    session: s.receiveSession ?? null,
+    keep: s.keep === 'true',
     endpoints: endpoints.filter((e) => interfaces.some((o) => o.value === e.ip)),
     preferred: shareAddress(s.shareDefault).ip,
     preferredProtocol: s.shareDefault ? shareAddress(s.shareDefault).protocol : 'http',
@@ -126,7 +128,7 @@ async function launchReceiver(args) {
   })
 }
 
-async function bindShare(ip, s, protocol) {
+async function bindShare(ip, s, protocol, restore = false) {
   if (!s.online) throw Error('请先启用收件服务')
   if (!interfaceOptions(networkInterfaces()).some((o) => o.value === ip))
     throw Error('该内网地址已不在本机网口上')
@@ -140,22 +142,31 @@ async function bindShare(ip, s, protocol) {
     socketAddress(ip, port),
     s.instance,
     ...(protocol === 'http' ? ['--http'] : []),
+    ...(restore ? ['--restore'] : []),
   ])
 }
 
-async function start({ address, keep }, log, firstStart = false) {
-  await launchReceiver(['serve', address, ...(keep ? ['--keep'] : [])])
-  const current = service(await admin('snapshot'))
-  const wanted = firstStart && !current.preferred && !current.wanted.length
-    ? [{ ip: current.primary, protocol: 'http' }]
-    : current.wanted
+async function restoreShares(current, log, firstStart = false) {
+  const firstHttp = firstStart && !current.preferred && !current.wanted.length
+  const wanted = firstHttp ? [{ ip: current.primary, protocol: 'http' }] : current.wanted
+  let complete = true
   for (const { ip, protocol } of wanted) {
+    if (current.endpoints.some((e) => e.ip === ip && e.protocol === protocol)) continue
     try {
-      await bindShare(ip, current, protocol)
+      const result = await bindShare(ip, current, protocol, !firstHttp)
+      log(`Receiving at ${result.origin}`)
     } catch (e) {
-      log(`恢复共享地址 ${ip} 失败：${e.message}`)
+      complete = false
+      log(`Could not restore ${protocol} on ${ip}: ${e.message}`)
     }
   }
+  return complete
+}
+
+async function start({ address, keep }, log, firstStart = false) {
+  const { origin } = await launchReceiver(['serve', address, ...(keep ? ['--keep'] : [])])
+  log(`Receiver started at ${origin}`)
+  await restoreShares(service(await admin('network')), log, firstStart)
   return { started: true }
 }
 
@@ -293,6 +304,59 @@ export default async function activate(api) {
   let statusWrites = Promise.resolve()
   let language = await api.storage.get('language')
   let listener = await api.storage.get('listener')
+  networkChange = Promise.resolve()
+  function changeNetwork(fn) {
+    const result = networkChange.then(fn)
+    networkChange = result.catch(() => {})
+    return result
+  }
+  // Only supervise a receiving session seen alive in this activation, or started here.
+  // A fresh worker still follows the owner's separate auto-start preference.
+  let supervised, pendingAutoStart = false, checkingNetwork = false, retryAt = 0, failures = 0
+  const logNetwork = (message) => api.log(message)
+  async function checkNetwork() {
+    if (checkingNetwork || stopped || performance.now() < retryAt) return
+    checkingNetwork = true
+    try {
+      await changeNetwork(async () => {
+        if (stopped) return
+        let current = service(await admin('network'))
+        if (pendingAutoStart) {
+          if (!current.online && !current.session) {
+            await start(listener, logNetwork)
+            current = service(await admin('network'))
+          }
+          supervised = current.session
+          pendingAutoStart = false
+        }
+        if (!current.session) {
+          supervised = null
+          return
+        }
+        if (current.online) supervised = current.session
+        if (supervised !== current.session) return
+        if (!current.online) {
+          const address = new URL(current.origin).host
+          const { origin } = await launchReceiver([
+            'serve', address, ...(current.keep ? ['--keep'] : []), '--resume', supervised,
+          ])
+          api.log(`Receiver restarted at ${origin} after heartbeat loss`)
+          current = service(await admin('network'))
+        }
+        if (!(await restoreShares(current, logNetwork))) {
+          throw Error('One or more sharing addresses are unavailable')
+        }
+        failures = 0
+      })
+    } catch (error) {
+      const seconds = Math.min(60, 4 * 2 ** Math.min(failures, 4))
+      failures++
+      retryAt = performance.now() + seconds * 1000
+      api.log(`Receiver recovery will retry in ${seconds}s: ${error.message}`)
+    } finally {
+      checkingNetwork = false
+    }
+  }
   function syncStatus(takeNew = false) {
     const next = statusWrites.then(async () => {
       const state = await admin('pulse', { takeNew })
@@ -322,17 +386,11 @@ export default async function activate(api) {
   async function initializeReceiver() {
     await admin('friend_profile', { name: deviceName })
     // Backlog belongs on the badge. Only arrivals during this session should make a banner.
-    const state = await syncStatus(true)
-    if (listener?.autoStart && !state.online)
-      await start(listener, (e) => api.log(e)).catch((e) => api.log(e.message))
+    await syncStatus(true)
+    pendingAutoStart = !!listener?.autoStart
+    await checkNetwork()
   }
   if (receiverSetup().state === 'ready') await initializeReceiver()
-  let networkChange = Promise.resolve()
-  function changeNetwork(fn) {
-    const result = networkChange.then(fn)
-    networkChange = result.catch(() => {})
-    return result
-  }
   async function cycle() {
     if (!recovered) {
       await admin('recover')
@@ -351,6 +409,7 @@ export default async function activate(api) {
     if (stopped || receiverSetup().state !== 'ready') return
     const s = await syncStatus(true)
     if (stopped) return
+    void checkNetwork()
     const chinese = language === 'zh-CN'
     if (s.newUnread) {
       const body = chinese ? `收到 ${s.newUnread} 条新消息` :
@@ -414,7 +473,10 @@ export default async function activate(api) {
     }
     if (op === 'start') {
       return changeNetwork(async () => {
-        const result = await start(data, (e) => api.log(e), !listener)
+        const result = await start(data, logNetwork, !listener)
+        supervised = service(await admin('network')).session
+        pendingAutoStart = false
+        failures = retryAt = 0
         listener = { address: data.address, keep: !!data.keep, autoStart: !!data.autoStart }
         await api.storage.set('listener', listener)
         return result
@@ -462,6 +524,10 @@ export default async function activate(api) {
     if (op === 'stop') {
       return changeNetwork(async () => {
         await admin('stop')
+        supervised = null
+        pendingAutoStart = false
+        failures = retryAt = 0
+        api.log('Receiving stopped by user')
         await delay(1100)
         return {}
       })
@@ -502,6 +568,7 @@ export async function deactivate() {
   stopped = true
   clearInterval(timer)
   preview?.close()
+  await networkChange
   await tick
   await friendTick
   if (sender) await orca('terminal', 'close', '--terminal', sender).catch(() => {})

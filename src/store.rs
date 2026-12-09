@@ -518,6 +518,9 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
                 params![name, v["tickets"].to_string()])?;
             out = json!({"changed":changed});
         }
+        "network" => {
+            out = json!({"service":rows(&tx,"SELECT key,value FROM runtime WHERE key IN ('instance','receiveSession','keep','alive','origin','cert','shareDefault','lastReceiverExit','receiverPid') OR key GLOB 'bind:*' OR key GLOB 'want:*'",[])?});
+        }
         "pulse" => {
             tx.execute(
                 "INSERT OR REPLACE INTO runtime SELECT 'worker',unixepoch() WHERE EXISTS(SELECT 1 FROM runtime WHERE key='instance')",
@@ -625,7 +628,10 @@ pub fn admin(db: &mut Connection, op: &str, v: &Value) -> Result<Value> {
             )?;
         }
         "stop" => {
-            tx.execute("DELETE FROM runtime WHERE key='instance'", [])?;
+            tx.execute(
+                "DELETE FROM runtime WHERE key IN ('instance','receiveSession')",
+                [],
+            )?;
         }
         op if op.starts_with("friend_") => out = crate::friends::admin(&tx, op, v)?,
         _ => bail!("未知操作 {op}"),

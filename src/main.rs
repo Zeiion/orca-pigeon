@@ -46,17 +46,32 @@ fn run() -> Result<()> {
     if op == "serve" || op == "share" {
         crate::a2a_api::public_origin()?;
         let addr = args.next().context("missing IP:port")?.parse()?;
-        let option = args.next();
-        let plain = args.next().as_deref() == Some("--http");
+        let options: Vec<_> = args.collect();
         return tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?
             .block_on(async {
                 if op == "share" {
-                    share(addr, &option.context("missing service instance")?, plain).await
+                    share(
+                        addr,
+                        options.first().context("missing service instance")?,
+                        options.iter().any(|s| s == "--http"),
+                        options.iter().any(|s| s == "--restore"),
+                    )
+                    .await
                 } else {
-                    serve(addr, option.as_deref() == Some("--keep")).await
+                    let resume = options
+                        .iter()
+                        .position(|s| s == "--resume")
+                        .map(|i| options.get(i + 1).context("missing receiving session"))
+                        .transpose()?;
+                    serve(
+                        addr,
+                        options.iter().any(|s| s == "--keep"),
+                        resume.map(String::as_str),
+                    )
+                    .await
                 }
             });
     }
@@ -135,7 +150,7 @@ async fn endpoint(addr: SocketAddr) -> Result<(TcpListener, RustlsConfig, PathBu
 }
 
 // An additional interface serves the same inbox while this particular primary listener is alive.
-async fn share(addr: SocketAddr, instance: &str, plain: bool) -> Result<()> {
+async fn share(addr: SocketAddr, instance: &str, plain: bool, restore: bool) -> Result<()> {
     let primary: String = db()?.query_row(
         "SELECT value FROM runtime WHERE key='origin'
          AND EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?)
@@ -161,10 +176,20 @@ async fn share(addr: SocketAddr, instance: &str, plain: bool) -> Result<()> {
     {
         let mut conn = db()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if restore {
+            ensure!(
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM runtime WHERE key=?)",
+                    [format!("want:{address_key}")],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "Sharing was stopped"
+            );
+        }
         ensure!(tx.execute(
-            "INSERT OR REPLACE INTO runtime SELECT ?1,json_object('instance',?2,'lease',?3,'origin',?4,'cert',?5,'alive',unixepoch())
+            "INSERT OR REPLACE INTO runtime SELECT ?1,json_object('instance',?2,'lease',?3,'origin',?4,'cert',?5,'alive',unixepoch(),'pid',?6)
              WHERE EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?2)",
-            params![key, instance, lease, origin, cert.as_ref().map(|path| path.to_string_lossy())]
+            params![key, instance, lease, origin, cert.as_ref().map(|path| path.to_string_lossy()), std::process::id()]
         )? == 1, "收件服务已重新启动");
         tx.execute(
             "INSERT OR REPLACE INTO runtime VALUES(?,?)",
@@ -188,12 +213,15 @@ async fn share(addr: SocketAddr, instance: &str, plain: bool) -> Result<()> {
         res=server=>res.map_err(Into::into),
         _=tokio::signal::ctrl_c()=>Ok(()),
         res=async {
+            let mut primary_heartbeat = Heartbeat::default();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let active = db()?.execute("UPDATE runtime SET value=json_set(value,'$.alive',unixepoch())
+                let conn = db()?;
+                let beat = conn.query_row("SELECT CAST(value AS INTEGER) FROM runtime WHERE key='alive'", [], |r| r.get(0))?;
+                if primary_heartbeat.expired(beat, 6) { break; }
+                let active = conn.execute("UPDATE runtime SET value=json_set(value,'$.alive',unixepoch())
                     WHERE key=? AND json_extract(value,'$.lease')=?
-                    AND EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?)
-                    AND EXISTS(SELECT 1 FROM runtime WHERE key='alive' AND CAST(value AS INTEGER)>unixepoch()-6)",
+                    AND EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?)",
                     params![key, lease, instance])?;
                 if active == 0 { break; }
             }
@@ -207,7 +235,25 @@ async fn share(addr: SocketAddr, instance: &str, plain: bool) -> Result<()> {
     result
 }
 
-async fn serve(addr: SocketAddr, keep: bool) -> Result<()> {
+// Count one missed observation per awake timer tick. Wall time can jump by hours on wake.
+#[derive(Default)]
+struct Heartbeat {
+    last: Option<i64>,
+    missed: u32,
+}
+
+impl Heartbeat {
+    fn expired(&mut self, beat: i64, limit: u32) -> bool {
+        if self.last.replace(beat) == Some(beat) {
+            self.missed += 1;
+        } else {
+            self.missed = 0;
+        }
+        self.missed >= limit
+    }
+}
+
+async fn serve(addr: SocketAddr, keep: bool, resume: Option<&str>) -> Result<()> {
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -218,9 +264,21 @@ async fn serve(addr: SocketAddr, keep: bool) -> Result<()> {
     let instance = secret();
     {
         let mut conn = db()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(session) = resume {
+            ensure!(
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM runtime WHERE key='receiveSession' AND value=?)",
+                    [session],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "Receiving was stopped or replaced"
+            );
+        }
         for (k, v) in [
             ("instance", instance.clone()),
+            ("receiverPid", std::process::id().to_string()),
+            ("receiveSession", resume.unwrap_or(&instance).to_owned()),
             ("origin", origin.clone()),
             ("keep", keep.to_string()),
             ("cert", cert.display().to_string()),
@@ -236,25 +294,37 @@ async fn serve(addr: SocketAddr, keep: bool) -> Result<()> {
     println!("{}", json!({"origin":origin,"cert":cert}));
     let server = axum_server::from_tcp_rustls(listener, tls)?
         .serve(http::router(origin).into_make_service_with_connect_info::<SocketAddr>());
-    tokio::select! {
-        res=server=>res?,
-        _=tokio::signal::ctrl_c()=>{},
+    let result: Result<&str> = tokio::select! {
+        res=server=>res.map(|_| "listener closed").map_err(Into::into),
+        _=tokio::signal::ctrl_c()=>Ok("interrupt"),
         res=async {
+            let mut worker_heartbeat = Heartbeat::default();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let conn=db()?;
-                let live:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?)
-                  AND (? OR EXISTS(SELECT 1 FROM runtime WHERE key='worker' AND CAST(value AS INTEGER)>unixepoch()-20))",
-                  params![instance,keep],|r|r.get(0))?;
-                if !live {break;}
-                conn.execute("INSERT OR REPLACE INTO runtime VALUES('alive',unixepoch())",[])?;
+                if conn.execute("UPDATE runtime SET value=unixepoch() WHERE key='alive'
+                    AND EXISTS(SELECT 1 FROM runtime WHERE key='instance' AND value=?)", [&instance])? == 0 {
+                    return Ok("receiving stopped");
+                }
+                if !keep {
+                    let beat = conn.query_row("SELECT CAST(value AS INTEGER) FROM runtime WHERE key='worker'", [], |r| r.get(0))?;
+                    if worker_heartbeat.expired(beat, 20) {
+                        return Ok("worker heartbeat lost");
+                    }
+                }
             }
-            Ok::<_,anyhow::Error>(())
-        }=>res?,
-    }
-    db()?.execute(
+        }=>res,
+    };
+    let mut conn = db()?;
+    let tx = conn.transaction()?;
+    let reason = result
+        .as_ref()
+        .map_or_else(|e| e.to_string(), |reason| reason.to_string());
+    tx.execute("INSERT OR REPLACE INTO runtime VALUES('lastReceiverExit',json_object('at',unixepoch(),'reason',?))", [reason])?;
+    tx.execute(
         "DELETE FROM runtime WHERE key='instance' AND value=?",
         [instance],
     )?;
-    Ok(())
+    tx.commit()?;
+    result.map(|_| ())
 }
