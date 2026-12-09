@@ -164,9 +164,14 @@ def check_receiver_recovery(root):
     with ExitStack() as stack:
         peer = Peer(stack, root, "recovery", "127.0.0.1:0")
         peer.start_worker(stack, peer)
+        assert peer.call("test_status")["text"] == "Pigeon · Receiving"
+        peer.call("language", language="zh-CN")
+        assert peer.call("test_status")["text"] == "Pigeon · 收件中"
         peer.call("stop")
+        assert peer.call("test_status")["text"] == "Pigeon · 已停止"
         peer.call("start", address="127.0.0.1:0")
         stack.callback(peer.call, "stop")
+        assert peer.call("test_status")["text"] == "Pigeon · 收件中"
         binary = peer.env["PIGEON_BIN"]
 
         def network():
@@ -218,12 +223,14 @@ def check_receiver_recovery(root):
         os.kill(pid, signal.SIGKILL)
         restored = wait_for(lambda s: s.get("instance") != state["instance"] and new_share(s))
         assert restored["receiveSession"] == session and restored["origin"] == state["origin"]
+        assert peer.call("test_status")["text"] == "Pigeon · 收件中"
         with opener.open(share["origin"] + "/i/inbox", timeout=3) as response:
             assert response.status == 200
 
         subprocess.run([binary, "stop"], env=peer.env, check=True, stdout=subprocess.DEVNULL)
         time.sleep(9)
         assert "instance" not in network() and "receiveSession" not in network()
+        assert peer.call("test_status")["text"] == "Pigeon · 已停止"
         stale = subprocess.run([binary, "serve", "127.0.0.1:0", "--resume", session],
                                env=peer.env, capture_output=True, timeout=4)
         assert stale.returncode != 0 and b"stopped or replaced" in stale.stderr
@@ -268,7 +275,7 @@ def exercise(root):
             assert sum(int(n["body"].split()[0]) for n in notices) == 2
             assert all(n["title"] == "Pigeon" and n["body"] in ("1 new message", "2 new messages") for n in notices)
         assert bob.call("test_status")["tone"] == "neutral"
-        assert bob.call("test_status")["text"] == "Pigeon 2"
+        assert bob.call("test_status")["text"] == "Pigeon · Receiving (2)"
         for peer, expected in ((alice, {"Hello Alice", "Received by Bob"}), (bob, {"Hello Bob", "Received by Alice"})):
             assert "previewUnread" in peer.call("test_commands")
             preview = json.loads(subprocess.check_output([peer.env["PIGEON_BIN"], "unread_preview"], input="{}", text=True, env=peer.env))
@@ -288,13 +295,13 @@ def exercise(root):
             tickets = [r["unread_ticket"] for r in grouped["chat"]]
             assert len(set(tickets)) == 2 and all(tickets)
             deadline = time.monotonic() + 10
-            while not (status := peer.call("test_status")) or status["text"] != "Pigeon • 2":
+            while not (status := peer.call("test_status")) or status["text"] != "Pigeon · Receiving • 2":
                 assert time.monotonic() < deadline
                 time.sleep(.1)
             assert status["icon"] == "bell" and status["tone"] == "neutral"
             assert peer.call("test_notices") == []
             peer.call("mark_read", tickets=tickets)
-            assert peer.call("test_status")["text"] == "Pigeon"
+            assert peer.call("test_status")["text"] == "Pigeon · Receiving"
             assert peer.call("snapshot")["unread"] == peer.call("snapshot")["messages"][0]["unread"] == 0
             assert [row["seq"] for row in grouped["chat"]] == [row["seq"] for row in history]
         bob.call("friend_send", id=alice_id, body="Over quota")

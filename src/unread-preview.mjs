@@ -9,16 +9,17 @@ function countLabel(n, zh) {
 
 export function statusItem(state, language) {
   const zh = language === 'zh-CN'
-  const dot = !!state.unreadDot && state.unread > 0
-  const count = countLabel(state.unread, zh)
-  const receiving = state.online ? (zh ? '收件中' : 'Receiving') : zh ? '已停止' : 'Stopped'
+  let receiving = zh ? '待设置' : 'Setup required'
+  if (state) receiving = state.online ? (zh ? '收件中' : 'Receiving') : zh ? '已停止' : 'Stopped'
+  let text = `Pigeon · ${receiving}`
+  if (state?.unread > 0) text += state.unreadDot ? ` • ${state.unread}` : ` (${state.unread})`
   const action = zh ? '点击预览未读消息' : 'Click to preview unread messages'
   return {
     id: 'mail',
-    text: state.unread ? `Pigeon ${dot ? '• ' : ''}${state.unread}` : 'Pigeon',
+    text,
     icon: 'bell',
     tone: 'neutral',
-    tooltip: `${count} · ${receiving} · ${action}`,
+    tooltip: state ? `${countLabel(state.unread, zh)} · ${receiving} · ${action}` : receiving,
   }
 }
 

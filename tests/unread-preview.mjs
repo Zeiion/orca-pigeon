@@ -4,17 +4,19 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { statusItem, unreadPreview } from '../src/unread-preview.mjs'
 
-test('the neutral unread indicator retains its count when the dot is disabled', () => {
-  for (const online of [true, false]) {
-    const item = statusItem({ unread: 2, unreadDot: false, online }, 'zh-CN')
-    assert.equal(item.text, 'Pigeon 2')
-    assert.equal(item.tone, 'neutral')
-    assert.match(item.tooltip, /2 条未读.*点击预览/)
-    const dot = statusItem({ unread: 2, unreadDot: true, online }, 'en')
-    assert.equal(dot.text, 'Pigeon • 2')
-    assert.equal(dot.tone, 'neutral')
-    assert.equal(statusItem({ unread: 0, unreadDot: true, online }, 'en').text, 'Pigeon')
+test('the visible status always shows receiver state and keeps any unread count', () => {
+  for (const [language, running, stopped] of [['en', 'Receiving', 'Stopped'], ['zh-CN', '收件中', '已停止']]) {
+    for (const online of [true, false]) {
+      const label = `Pigeon · ${online ? running : stopped}`
+      const item = statusItem({ online, unread: 0, unreadDot: true }, language)
+      assert.equal(item.text, label)
+      assert.equal(item.tone, 'neutral')
+      assert.equal(statusItem({ online, unread: 2, unreadDot: true }, language).text, `${label} • 2`)
+      assert.equal(statusItem({ online, unread: 2, unreadDot: false }, language).text, `${label} (2)`)
+    }
   }
+  assert.equal(statusItem(null, 'en').text, 'Pigeon · Setup required')
+  assert.equal(statusItem(null, 'zh-CN').text, 'Pigeon · 待设置')
 })
 
 test('repeated clicks share one window and browsing older and newer is read-only', async () => {

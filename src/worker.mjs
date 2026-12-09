@@ -325,6 +325,7 @@ export default async function activate(api) {
           if (!current.online && !current.session) {
             await start(listener, logNetwork)
             current = service(await admin('network'))
+            await syncStatus()
           }
           supervised = current.session
           pendingAutoStart = false
@@ -342,6 +343,7 @@ export default async function activate(api) {
           ])
           api.log(`Receiver restarted at ${origin} after heartbeat loss`)
           current = service(await admin('network'))
+          await syncStatus()
         }
         if (!(await restoreShares(current, logNetwork))) {
           throw Error('One or more sharing addresses are unavailable')
@@ -359,7 +361,7 @@ export default async function activate(api) {
   }
   function syncStatus(takeNew = false) {
     const next = statusWrites.then(async () => {
-      const state = await admin('pulse', { takeNew })
+      const state = receiverSetup().state === 'ready' ? await admin('pulse', { takeNew }) : null
       const item = statusItem(state, language)
       const signature = JSON.stringify(item)
       if (!stopped && signature !== lastStatus) {
@@ -391,6 +393,7 @@ export default async function activate(api) {
     await checkNetwork()
   }
   if (receiverSetup().state === 'ready') await initializeReceiver()
+  else await syncStatus()
   async function cycle() {
     if (!recovered) {
       await admin('recover')
@@ -406,9 +409,9 @@ export default async function activate(api) {
     }
   }
   async function poll() {
-    if (stopped || receiverSetup().state !== 'ready') return
-    const s = await syncStatus(true)
     if (stopped) return
+    const s = await syncStatus(true)
+    if (stopped || !s) return
     void checkNetwork()
     const chinese = language === 'zh-CN'
     if (s.newUnread) {
@@ -438,7 +441,7 @@ export default async function activate(api) {
     if (op === 'language') {
       language = data.language === 'zh-CN' ? 'zh-CN' : 'en'
       await api.storage.set('language', language)
-      if (receiverSetup().state === 'ready') await syncStatus()
+      await syncStatus()
       return {}
     }
     if (op === 'newMessageKey') return randomUUID()
@@ -479,6 +482,7 @@ export default async function activate(api) {
         failures = retryAt = 0
         listener = { address: data.address, keep: !!data.keep, autoStart: !!data.autoStart }
         await api.storage.set('listener', listener)
+        await syncStatus()
         return result
       })
     }
@@ -528,6 +532,7 @@ export default async function activate(api) {
         pendingAutoStart = false
         failures = retryAt = 0
         api.log('Receiving stopped by user')
+        await syncStatus()
         await delay(1100)
         return {}
       })
